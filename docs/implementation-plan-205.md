@@ -39,8 +39,10 @@ not payment execution. Existing experimental/mainnet gates remain unchanged.
   endpoint with protected, bounded transport. Duplicate, stale, mismatching or
   unavailable proofs never authorize retrieval. `/v1/resolve` remains an offline
   view and reports these methods as requiring a fresh network check. The daemon
-  proof-attachment API still supports only on-chain/Ark signatures (#201);
-  Lightning profiles must already carry a valid externally prepared domain proof.
+  accepts a public Lightning receiver key and a fresh proof from the dedicated
+  HTTPS endpoint described in the [API reference](API_REFERENCE.md#payment-method-ownership-attachment).
+  The exact proof body binds the identity, Lightning Address and receiver key.
+  The daemon refreshes that proof before requesting invoices.
 - Raw LNURL, BOLT12, missing/invalid receiver keys and unauthenticated methods do
   not become payable invoices. Amount-less receive pointers remain distinct.
 - Exact currencies: mainnet/bitcoin, testnet/devnet, signet, regtest. Mutinynet is
@@ -61,4 +63,4 @@ Additional release verification: `cargo test --workspace`,
 `cargo clippy --workspace --all-targets -- -D warnings`, and
 `.agents/skills/satspath-crypto-audit/scripts/audit_crypto.sh`.
 
-This PR delivers D1 only and does not close #205. D2–D4 require separate evidence.
+This PR delivers D1 and Lightning proof attachment. D2–D4 still require full cross-interface evidence and a live test-network endpoint.

@@ -752,6 +752,93 @@ mod tests {
     }
 
     #[test]
+    fn lightning_proof_attachment_binds_receiver_and_drops_proof_on_replacement() {
+        use crate::handlers::profile::{attach_method_proof_with_page, update_profile_methods};
+        use crate::types::MethodProofRequest;
+        use satspath_core::{attach_well_known_proof, ProofType};
+        use satspath_router::lightning::{lightning_ownership_body, lightning_ownership_url};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let mut wallet = load_or_create_identity(dir.path()).unwrap();
+        wallet.alias = Some("alice@example.com".into());
+        save_wallet(dir.path(), &wallet).unwrap();
+        let receiver = generate_identity_keypair().public_key.to_string();
+        let response = update_profile_methods(
+            &state,
+            serde_json::from_value(serde_json::json!({
+                "lightning_address": "Alice@example.com",
+                "lightning_receiver_pubkey": receiver,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let signed = response.signed_profile.unwrap();
+        let method = signed.profile.methods.first().unwrap();
+        let identity = &signed.profile.identity_pubkey;
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let url = lightning_ownership_url(method).unwrap();
+        assert_eq!(
+            url,
+            "https://example.com/.well-known/satspath/lightning/Alice"
+        );
+        let body = lightning_ownership_body(method, identity, nonce).unwrap();
+        assert!(body.contains(&format!("receiver_pubkey={receiver}\n")));
+        assert!(body.contains("lightning_address=Alice@example.com\n"));
+        let issued = now() - 10;
+        let verification = attach_well_known_proof(
+            method,
+            identity,
+            ProofType::LightningAddressChallenge,
+            &url,
+            nonce,
+            &body,
+            issued,
+            Some(issued + 3600),
+        )
+        .unwrap();
+        let proof = || MethodProofRequest {
+            verification: verification.clone(),
+        };
+        assert!(attach_method_proof_with_page(&state, proof(), None).is_err());
+        assert!(attach_method_proof_with_page(&state, proof(), Some("changed")).is_err());
+
+        let response = attach_method_proof_with_page(&state, proof(), Some(&body)).unwrap();
+        assert_eq!(
+            response
+                .signed_profile
+                .unwrap()
+                .profile
+                .method_verifications,
+            vec![verification.clone()]
+        );
+        assert!(attach_method_proof_with_page(&state, proof(), Some(&body)).is_err());
+
+        let replacement = generate_identity_keypair().public_key.to_string();
+        let response = update_profile_methods(
+            &state,
+            serde_json::from_value(serde_json::json!({ "lightning_receiver_pubkey": replacement }))
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(response
+            .signed_profile
+            .unwrap()
+            .profile
+            .method_verifications
+            .is_empty());
+        assert!(attach_method_proof_with_page(&state, proof(), Some(&body)).is_err());
+
+        let response = update_profile_methods(
+            &state,
+            serde_json::from_value(serde_json::json!({ "lightning_address": "bob@example.com" }))
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(response.wallet.lightning_receiver_pubkey.is_none());
+    }
+
+    #[test]
     fn method_proof_attachment_renewal_preservation_and_invalidation() {
         use crate::handlers::profile::attach_method_proof;
         use crate::types::MethodProofRequest;
@@ -1056,6 +1143,7 @@ mod tests {
             ark_asp_pubkey: None,
             alias: Some("alice@example.com".into()),
             lightning_address: None,
+            lightning_receiver_pubkey: None,
             onchain_address: None,
             onchain_pubkey: None,
             silent_payment_address: None,

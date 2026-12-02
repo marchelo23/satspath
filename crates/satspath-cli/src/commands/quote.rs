@@ -10,7 +10,7 @@ use satspath_core::{
 };
 use satspath_router::{
     handoff::validate_payload,
-    lightning::{fetch_verified_method_invoice, lightning_address},
+    lightning::{fetch_verified_method_invoice, lightning_address, retain_verified_lightning},
     select_route, QuoteResponse, RouteRequest,
 };
 
@@ -66,6 +66,7 @@ pub async fn cmd_quote(alias: &str, amount_sats: u64) -> Result<()> {
     print!("Fetching mempool fees + selecting rail... ");
     let mut routable = signed.clone();
     routable.profile.methods = eligible_quote_methods(&signed.profile.methods, amount_sats);
+    retain_verified_lightning(&signed, &mut routable.profile.methods).await;
     if routable.profile.methods.is_empty() {
         if signed.profile.methods.iter().any(|m| {
             matches!(
@@ -78,7 +79,7 @@ pub async fn cmd_quote(alias: &str, amount_sats: u64) -> Result<()> {
         }) {
             anyhow::bail!("Lightning invoice requires a verified receiver public key");
         }
-        anyhow::bail!("recipient exposes no eligible mainnet wallet handoff rail");
+        anyhow::bail!("recipient exposes no eligible mainnet wallet handoff rail with current Lightning ownership evidence");
     }
 
     let (quote, prefetched_ln_invoice) = loop {
@@ -156,9 +157,13 @@ pub async fn cmd_quote(alias: &str, amount_sats: u64) -> Result<()> {
         chrono::Utc::now().timestamp(),
         None,
     );
-    println!("  Ownership: {}", trust.badge());
-    if trust.is_suspicious() {
-        println!("  ⚠  This rail's ownership proof did not verify — treat with caution.");
+    if matches!(quote.selected_method, PaymentMethod::Lightning { .. }) {
+        println!("  Ownership: verified · domain control");
+    } else {
+        println!("  Ownership: {}", trust.badge());
+        if trust.is_suspicious() {
+            println!("  ⚠  This rail's ownership proof did not verify — treat with caution.");
+        }
     }
 
     println!();

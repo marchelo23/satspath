@@ -850,6 +850,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dedicated_lightning_proof_cannot_follow_a_replacement_receiver() {
+        use crate::lightning::{
+            lightning_ownership_body, lightning_ownership_url,
+            verified_method_descriptors_with_fetch,
+        };
+        use satspath_core::{attach_well_known_proof, ProofType};
+
+        let mut method = PaymentMethod::Lightning {
+            label: "Lightning".into(),
+            lightning_address: Some("alice@example.com".into()),
+            lnurl: None,
+            bolt12: None,
+            receiver_pubkey: Some(
+                satspath_core::generate_identity_keypair()
+                    .public_key
+                    .to_string(),
+            ),
+        };
+        let (mut profile, key) = base_profile("alice@example.com", vec![method.clone()]);
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let url = lightning_ownership_url(&method).unwrap();
+        let body = lightning_ownership_body(&method, &profile.identity_pubkey, nonce).unwrap();
+        let now = chrono::Utc::now().timestamp();
+        profile.method_verifications.push(
+            attach_well_known_proof(
+                &method,
+                &profile.identity_pubkey,
+                ProofType::LightningAddressChallenge,
+                &url,
+                nonce,
+                &body,
+                now - 1,
+                Some(now + 3600),
+            )
+            .unwrap(),
+        );
+        let fetch = |requested| {
+            assert_eq!(requested, url);
+            let body = body.clone();
+            async move { Ok(body) }
+        };
+        assert_eq!(
+            verified_method_descriptors_with_fetch(&sign(profile.clone(), &key), fetch).await,
+            vec![method.ownership_descriptor()]
+        );
+        let PaymentMethod::Lightning {
+            receiver_pubkey, ..
+        } = &mut method
+        else {
+            unreachable!()
+        };
+        *receiver_pubkey = Some(
+            satspath_core::generate_identity_keypair()
+                .public_key
+                .to_string(),
+        );
+        profile.methods[0] = method;
+        assert!(
+            verified_method_descriptors_with_fetch(&sign(profile, &key), fetch)
+                .await
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
     /// Valid address-backed Ark routes use normal selection, preserve ownership gates and reject a different daemon network.
     async fn address_backed_ark_uses_the_quote_router_and_final_network_gate() {
         let address = "ark1qzpq904am6clw3pgqwyh4p02708fy4xs0hcpwt7rwfdttuxsjameetl3ujgrw8089sl27rtp79aqcl0xspkahwnm4teg5lmhe47pxulw9m6rn8";

@@ -2,7 +2,7 @@ use anyhow::Result;
 use satspath_core::{
     create_invite,
     crypto::{fingerprint_pubkey, verify_signed_profile},
-    ownership::stored_status_for_method,
+    evaluate_method_trust_for_profile,
     privacy::{mask_address, mask_identifier, mask_pubkey},
     resolver::ProfileResolver,
     validation::{
@@ -12,8 +12,9 @@ use satspath_core::{
     BitcoinNetwork, ExecutionMode, PaymentMethod, SatsPathError, SignedPaymentProfile,
 };
 use satspath_router::{
-    handoff::validate_payload, lightning::fetch_verified_method_invoice, select_route, RouteQuote,
-    RouteRequest,
+    handoff::validate_payload,
+    lightning::{fetch_verified_method_invoice, retain_verified_lightning},
+    select_route, RouteQuote, RouteRequest,
 };
 use serde::Serialize;
 
@@ -174,6 +175,9 @@ pub async fn build_mainnet_preview_response(
     let mut routable = signed.clone();
     routable.profile.methods =
         eligible_preview_methods(&signed.profile.methods, amount_sats, fetch_lnurl_invoice);
+    if fetch_lnurl_invoice {
+        retain_verified_lightning(&signed, &mut routable.profile.methods).await;
+    }
     if routable.profile.methods.is_empty() {
         anyhow::bail!("recipient exposes no eligible mainnet preview rail");
     }
@@ -191,7 +195,13 @@ pub async fn build_mainnet_preview_response(
             .await
             .map_err(|e| anyhow::anyhow!("{}", e))?;
 
-        let ownership = ownership_status(&signed, &quote.selected_method);
+        let ownership = if fetch_lnurl_invoice
+            && matches!(quote.selected_method, PaymentMethod::Lightning { .. })
+        {
+            "verified".into()
+        } else {
+            ownership_status(&signed, &quote.selected_method)
+        };
         match method_preview(&quote, amount_sats, fetch_lnurl_invoice, &ownership).await {
             Ok((selected_method, qr, warnings)) => {
                 break (quote, ownership, selected_method, qr, warnings);
@@ -434,8 +444,7 @@ async fn method_preview(
 /// Report whether this method has a current ownership verification.
 fn ownership_status(signed: &SignedPaymentProfile, method: &PaymentMethod) -> String {
     let now = chrono::Utc::now().timestamp();
-    let status = stored_status_for_method(&signed.profile.method_verifications, method);
-    if status.is_currently_valid(now) {
+    if evaluate_method_trust_for_profile(&signed.profile, method, now, None).is_verified() {
         "verified".into()
     } else {
         "unverified".into()

@@ -741,6 +741,7 @@ mod tests {
                 ark_asp_pubkey: None,
                 alias: Some("alice@example.com".into()),
                 lightning_address: Some("alice@example.com".into()),
+                lightning_receiver_pubkey: None,
                 onchain_address: None,
                 onchain_pubkey: None,
                 silent_payment_address: None,

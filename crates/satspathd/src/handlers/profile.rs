@@ -170,6 +170,7 @@ pub(crate) fn apply_method_updates(
         validate_bitcoin_address, validate_compressed_pubkey, validate_lightning_address,
     };
     let has_method = body.lightning_address.is_some()
+        || body.lightning_receiver_pubkey.is_some()
         || body.onchain_address.is_some()
         || body.onchain_pubkey.is_some()
         || body.silent_payment_address.is_some()
@@ -190,7 +191,10 @@ pub(crate) fn apply_method_updates(
 
     for method in &body.remove_methods {
         match method.as_str() {
-            "lightning" => wallet.lightning_address = None,
+            "lightning" => {
+                wallet.lightning_address = None;
+                wallet.lightning_receiver_pubkey = None;
+            }
             "onchain" => {
                 wallet.onchain_address = None;
                 wallet.onchain_pubkey = None;
@@ -207,7 +211,18 @@ pub(crate) fn apply_method_updates(
     }
     if let Some(addr) = body.lightning_address {
         validate_lightning_address(&addr)?;
+        if wallet.lightning_address.as_deref() != Some(&addr) {
+            wallet.lightning_receiver_pubkey = None;
+        }
         wallet.lightning_address = Some(addr);
+    }
+    if let Some(receiver) = body.lightning_receiver_pubkey {
+        anyhow::ensure!(
+            wallet.lightning_address.is_some(),
+            "lightning_receiver_pubkey requires lightning_address"
+        );
+        validate_compressed_pubkey(&receiver)?;
+        wallet.lightning_receiver_pubkey = Some(receiver.to_ascii_lowercase());
     }
     if let Some(addr) = body.onchain_address {
         validate_bitcoin_address(&addr, crate::types::bitcoin_network(network))?;
@@ -281,48 +296,102 @@ pub(crate) fn attach_method_proof(
     state: &AppState,
     body: crate::types::MethodProofRequest,
 ) -> Result<ProfileResponse> {
+    attach_method_proof_with_page(state, body, None)
+}
+
+pub(crate) async fn fetch_lightning_method_proof_page(
+    state: &AppState,
+    request: &crate::types::MethodProofRequest,
+) -> Result<Option<String>> {
+    use satspath_core::ownership::{OwnershipProof, ProofType, VerificationStatus};
+    let VerificationStatus::Verified {
+        proof_type: ProofType::LightningAddressChallenge,
+        proof: OwnershipProof::WellKnownChallenge { url, nonce, .. },
+        ..
+    } = &request.verification.status
+    else {
+        return Ok(None);
+    };
+    validate_method_proof_window(&request.verification, now())?;
+    let wallet = load_wallet(&state.home)?;
+    let signed = stored_profile(state, &wallet)?
+        .filter(|signed| !signed.profile.revoked)
+        .ok_or_else(|| anyhow::anyhow!("active profile is required"))?;
+    anyhow::ensure!(
+        verify_signed_profile(&signed)?,
+        "invalid stored profile signature"
+    );
+    satspath_core::crypto::check_profile_expiry(&signed.profile)?;
+    let method = signed
+        .profile
+        .methods
+        .iter()
+        .find(|method| method.ownership_descriptor() == request.verification.method_descriptor)
+        .ok_or_else(|| anyhow::anyhow!("proof does not match a current payment method"))?;
+    use satspath_router::lightning::{
+        fetch_lightning_ownership_page, lightning_ownership_body, lightning_ownership_url,
+    };
+    anyhow::ensure!(
+        lightning_ownership_url(method)? == *url,
+        "proof URL must match the dedicated Lightning endpoint"
+    );
+    let expected = lightning_ownership_body(method, &signed.profile.identity_pubkey, nonce)?;
+    let page = fetch_lightning_ownership_page(url.clone()).await?;
+    anyhow::ensure!(
+        page == expected,
+        "Lightning proof page does not bind the current receiver"
+    );
+    Ok(Some(page))
+}
+
+pub(crate) fn attach_method_proof_with_page(
+    state: &AppState,
+    body: crate::types::MethodProofRequest,
+    page: Option<&str>,
+) -> Result<ProfileResponse> {
     use satspath_core::ownership::{ProofType, VerificationStatus};
     let mut wallet = load_wallet(&state.home)?;
     let existing = stored_profile(state, &wallet)?
         .ok_or_else(|| anyhow::anyhow!("active profile is required"))?;
-    if !verify_signed_profile(&existing)?
+    if existing.profile.revoked
+        || !verify_signed_profile(&existing)?
         || wallet.identity_pubkey.as_deref() != Some(&existing.profile.identity_pubkey)
     {
         anyhow::bail!("wallet identity or stored profile signature mismatch");
     }
     satspath_core::crypto::check_profile_expiry(&existing.profile)?;
     let verification = body.verification;
-    satspath_core::validate_method_verification(&verification)?;
-    let (issued, expiry) = match &verification.status {
-        VerificationStatus::Verified {
-            proof_type: ProofType::OnchainAddressSignature | ProofType::ArkPubkeySignature,
-            verified_at,
-            expires_at: Some(expiry),
-            ..
-        } => (*verified_at, *expiry),
-        _ => {
-            anyhow::bail!("an externally signed onchain/Ark proof with explicit expiry is required")
-        }
-    };
     let t = now();
-    if issued > t || t.saturating_sub(issued) > 600 {
-        anyhow::bail!("proof issuance must be within the last 600 seconds, not in the future");
-    }
-    if expiry <= t || expiry.saturating_sub(issued) > 30 * 24 * 3600 {
-        anyhow::bail!("proof must be unexpired and valid for at most 30 days");
-    }
+    let issued = validate_method_proof_window(&verification, t)?;
     let method = existing
         .profile
         .methods
         .iter()
         .find(|method| method.ownership_descriptor() == verification.method_descriptor)
         .ok_or_else(|| anyhow::anyhow!("proof does not match a current payment method"))?;
+    if let VerificationStatus::Verified {
+        proof_type: ProofType::LightningAddressChallenge,
+        proof: satspath_core::OwnershipProof::WellKnownChallenge { url, nonce, .. },
+        ..
+    } = &verification.status
+    {
+        anyhow::ensure!(
+            build_methods(&wallet, &state.network).contains(method),
+            "Lightning method must match the local profile configuration"
+        );
+        use satspath_router::lightning::{lightning_ownership_body, lightning_ownership_url};
+        let expected = lightning_ownership_body(method, &existing.profile.identity_pubkey, nonce)?;
+        anyhow::ensure!(
+            lightning_ownership_url(method)? == *url && page == Some(expected.as_str()),
+            "Lightning proof page does not bind the current receiver"
+        );
+    }
     satspath_core::verify_method_verification(
         method,
         &existing.profile.identity_pubkey,
         &verification,
         t,
-        None,
+        page,
     )?;
     if existing.profile.method_verifications.iter().any(|old| {
         old.method_descriptor == verification.method_descriptor
@@ -338,6 +407,35 @@ pub(crate) fn attach_method_proof(
         Some(verification),
     )?;
     profile_response(state)
+}
+
+fn validate_method_proof_window(
+    verification: &satspath_core::MethodVerification,
+    t: i64,
+) -> Result<i64> {
+    use satspath_core::ownership::{ProofType, VerificationStatus};
+    satspath_core::validate_method_verification(verification)?;
+    let (issued, expiry) = match &verification.status {
+        VerificationStatus::Verified {
+            proof_type:
+                ProofType::OnchainAddressSignature
+                | ProofType::ArkPubkeySignature
+                | ProofType::LightningAddressChallenge,
+            verified_at,
+            expires_at: Some(expiry),
+            ..
+        } => (*verified_at, *expiry),
+        _ => {
+            anyhow::bail!("an on-chain, Ark or Lightning proof with explicit expiry is required")
+        }
+    };
+    if issued > t || t.saturating_sub(issued) > 600 {
+        anyhow::bail!("proof issuance must be within the last 600 seconds, not in the future");
+    }
+    if expiry <= t || expiry.saturating_sub(issued) > 30 * 24 * 3600 {
+        anyhow::bail!("proof must be unexpired and valid for at most 30 days");
+    }
+    Ok(issued)
 }
 
 fn store_current_profile(

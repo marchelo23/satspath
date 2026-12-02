@@ -51,6 +51,8 @@ struct WalletState {
     #[serde(skip_serializing_if = "Option::is_none")]
     lightning_address: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    lightning_receiver_pubkey: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     bolt12_offer: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     onchain_address: Option<String>,
@@ -119,7 +121,7 @@ fn build_methods(state: &WalletState) -> Vec<PaymentMethod> {
             lightning_address: Some(addr.clone()),
             lnurl: None,
             bolt12: None,
-            receiver_pubkey: None,
+            receiver_pubkey: state.lightning_receiver_pubkey.clone(),
         });
     }
     if let Some(offer) = &state.bolt12_offer {
@@ -550,6 +552,9 @@ pub fn cmd_wallet_add_methods(
     if let Some(la) = lightning_address {
         validate_lightning_address(la)
             .map_err(|e| anyhow::anyhow!("invalid Lightning Address: {e}"))?;
+        if state.lightning_address.as_deref() != Some(la) {
+            state.lightning_receiver_pubkey = None;
+        }
         state.lightning_address = Some(la.to_string());
     }
     if let Some(addr) = onchain_address {
@@ -588,6 +593,9 @@ pub fn cmd_wallet_add_lightning(addr: &str) -> Result<()> {
     update_one(|state| {
         validate_lightning_address(addr)
             .map_err(|e| anyhow::anyhow!("invalid Lightning Address: {e}"))?;
+        if state.lightning_address.as_deref() != Some(addr) {
+            state.lightning_receiver_pubkey = None;
+        }
         state.lightning_address = Some(addr.to_string());
         Ok(())
     })
@@ -868,6 +876,7 @@ mod tests {
             alias: Some("rodrigo@satspath.dev".into()),
             identity_pubkey: Some("02abc".into()),
             lightning_address: Some("rodrigo@getalby.com".into()),
+            lightning_receiver_pubkey: Some("02cafebabe".into()),
             onchain_address: Some("bc1qexample".into()),
             ark_server: Some("https://ark.example.com".into()),
             ark_pubkey: Some("02def".into()),
@@ -876,6 +885,7 @@ mod tests {
             updated_at: Some(2),
         };
         let json = serde_json::to_string(&state).unwrap();
+        assert!(json.contains("lightning_receiver_pubkey"));
         // Public-only: assert_no_private_material accepts it.
         assert!(assert_no_private_material(&json).is_ok());
         for term in ["xprv", "tprv", "seed", "mnemonic", "macaroon", "secret_key"] {

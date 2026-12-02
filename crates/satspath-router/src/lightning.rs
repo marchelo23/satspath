@@ -311,19 +311,83 @@ pub async fn fetch_verified_method_invoice(
     verified_invoice_from_metadata(method, &meta, amount_sats, network, true).await
 }
 
+/// Dedicated proof endpoint, separate from the signed profile published at well-known.
+pub fn lightning_ownership_url(method: &PaymentMethod) -> anyhow::Result<String> {
+    let address =
+        lightning_address(method).ok_or_else(|| anyhow::anyhow!("Lightning Address required"))?;
+    satspath_core::validation::validate_lightning_address(address)?;
+    let (user, domain) = address
+        .trim()
+        .split_once('@')
+        .expect("validated Lightning Address");
+    anyhow::ensure!(!matches!(user, "." | ".."), "invalid Lightning proof path");
+    let domain = domain.to_ascii_lowercase();
+    Ok(format!(
+        "https://{domain}/.well-known/satspath/lightning/{user}"
+    ))
+}
+
+/// The bytes served at the dedicated proof endpoint bind the receiver key to the address.
+pub fn lightning_ownership_body(
+    method: &PaymentMethod,
+    identity_pubkey: &str,
+    nonce: &str,
+) -> anyhow::Result<String> {
+    let PaymentMethod::Lightning {
+        receiver_pubkey: Some(receiver),
+        ..
+    } = method
+    else {
+        anyhow::bail!("Lightning receiver public key required");
+    };
+    satspath_core::validation::validate_compressed_pubkey(receiver)?;
+    let address =
+        lightning_address(method).ok_or_else(|| anyhow::anyhow!("Lightning Address required"))?;
+    satspath_core::validation::validate_lightning_address(address)?;
+    let address = address.trim();
+    anyhow::ensure!(
+        nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "Lightning proof nonce must be 16 bytes in hex"
+    );
+    Ok(format!(
+        "SatsPath Lightning Ownership v1\nidentity={identity_pubkey}\nmethod={}\nlightning_address={address}\nreceiver_pubkey={receiver}\nnonce={nonce}\n",
+        method.ownership_descriptor()
+    ))
+}
+
+pub async fn fetch_lightning_ownership_page(url: String) -> anyhow::Result<String> {
+    satspath_core::outbound::validate_request_url(&url)?;
+    let client = satspath_core::outbound::http_client(std::time::Duration::from_secs(10));
+    Ok(String::from_utf8(
+        bounded_bytes(client.get(url).send().await?).await?,
+    )?)
+}
+
 /// Refresh domain-control proofs for a transparently resolved profile before
 /// constructing the daemon's routing allow-list. Stored verification flags alone
 /// never authorize Lightning retrieval.
 pub async fn verified_method_descriptors(
     signed: &satspath_core::SignedPaymentProfile,
 ) -> Vec<String> {
-    verified_method_descriptors_with_fetch(signed, |url| async move {
-        let client = satspath_core::outbound::http_client(std::time::Duration::from_secs(10));
-        Ok(String::from_utf8(
-            bounded_bytes(client.get(url).send().await?).await?,
-        )?)
-    })
-    .await
+    verified_method_descriptors_with_fetch(signed, fetch_lightning_ownership_page).await
+}
+
+/// Keep existing non-Lightning preferences while requiring current ownership
+/// evidence before a CLI preview can request a payable invoice.
+pub async fn retain_verified_lightning(
+    signed: &satspath_core::SignedPaymentProfile,
+    methods: &mut Vec<PaymentMethod>,
+) {
+    if methods
+        .iter()
+        .any(|method| matches!(method, PaymentMethod::Lightning { .. }))
+    {
+        let allowed = verified_method_descriptors(signed).await;
+        methods.retain(|method| {
+            !matches!(method, PaymentMethod::Lightning { .. })
+                || allowed.contains(&method.ownership_descriptor())
+        });
+    }
 }
 
 pub(crate) async fn verified_method_descriptors_with_fetch<F, Fut>(
@@ -352,13 +416,22 @@ where
             allowed.push(state.descriptor);
             continue;
         }
-        if signed
+        let mut proofs = signed
             .profile
             .method_verifications
             .iter()
-            .filter(|proof| proof.method_descriptor == state.descriptor)
-            .count()
-            != 1
+            .filter(|proof| proof.method_descriptor == state.descriptor);
+        let Some(proof) = proofs.next() else {
+            continue;
+        };
+        if proofs.next().is_some()
+            || signed
+                .profile
+                .methods
+                .iter()
+                .filter(|candidate| candidate.ownership_descriptor() == state.descriptor)
+                .count()
+                != 1
             || !matches!(
                 satspath_core::evaluate_method_trust_for_profile(
                     &signed.profile,
@@ -371,16 +444,29 @@ where
         {
             continue;
         }
-        let Some(url) = satspath_core::well_known_url_for_method(method) else {
+        use satspath_core::ownership::{OwnershipProof, VerificationStatus};
+        let VerificationStatus::Verified {
+            proof: OwnershipProof::WellKnownChallenge { url, nonce, .. },
+            ..
+        } = &proof.status
+        else {
             continue;
         };
-        if satspath_core::outbound::validate_request_url(&url).is_err() {
+        let dedicated = lightning_ownership_url(method).is_ok_and(|expected| expected == *url);
+        let legacy = satspath_core::well_known_url_for_method(method).as_deref() == Some(url);
+        if (!dedicated && !legacy) || satspath_core::outbound::validate_request_url(url).is_err() {
             continue;
         }
-        let body = match fetch(url).await {
+        let body = match fetch(url.clone()).await {
             Ok(body) => body,
             Err(_) => continue,
         };
+        if dedicated
+            && !lightning_ownership_body(method, &signed.profile.identity_pubkey, nonce)
+                .is_ok_and(|expected| expected == body)
+        {
+            continue;
+        }
         if matches!(
             satspath_core::evaluate_method_trust_for_profile(
                 &signed.profile,
