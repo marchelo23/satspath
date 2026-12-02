@@ -294,12 +294,9 @@ fn never_registered_locally(state: &AppState, alias: &str) -> Result<bool> {
     // A legacy entry is *not* a payable resolution, but suppress an invitation
     // for an already registered alias. Corrupt legacy data fails closed here.
     let registry_path = state.home.join("registry.json");
-    if registry_path.try_exists()?
-        && satspath_core::registry::Registry::open(&state.home)?.is_registered(alias)
-    {
-        return Ok(false);
-    }
-    Ok(true)
+    let already_registered = registry_path.try_exists()?
+        && satspath_core::registry::Registry::open(&state.home)?.is_registered(alias);
+    Ok(!already_registered)
 }
 
 fn invite_response(state: &AppState, body: &SendRequest) -> SendResponse {
