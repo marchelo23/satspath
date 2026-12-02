@@ -50,10 +50,13 @@ store `CLN_FETCHINVOICE_RUNE` as a Worker secret. Restrict the rune to the
 `POST /v1/fetchinvoice`. See the [Core Lightning RPC reference](https://docs.corelightning.org/reference/fetchinvoice).
 
 The worker and the WASM helper check the invoice encoding. The native HTTP
-helper also validates the parsed invoice against the offer, amount, network and
-expiry. Worker tests exercise the REST contract with a mocked node. A live
-Core Lightning round trip and independently validated WASM payable routing
-remain covered by the H8 gate.
+helper validates the signed invoices it can parse against the offer, amount,
+network and expiry. The Merkle signature verifier is tested against the
+[official BOLT 12 signature vector](https://github.com/lightning/bolts/blob/master/bolt12/signature-test.json).
+The native invoice parser still expects the experimental invoice TLV layout.
+Worker tests cover the REST contract with a mocked node. Standard invoice
+decoding, a live Core Lightning round trip and independent WASM invoice
+validation remain covered by the H8 gate.
 
 ## Remaining verification
 

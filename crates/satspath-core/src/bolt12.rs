@@ -321,41 +321,42 @@ pub fn bolt12_merkle_branch(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
     bolt12_tagged_hash(b"LnBranch", &payload)
 }
 
-/// Compute the standards-compliant BOLT #12 TLV Merkle tree root across all non-signature TLVs.
-///
-/// Per BOLT #12 ("Merkle Calculation"):
-/// 1. Filter out signature TLV records (`tag` in `240..=1000`) and sort remaining records by `tag`.
-/// 2. Serialize `all_tlvs = encode_tlv_stream(&unsigned)`.
-/// 3. For each TLV record `T_i` (serialized as `type || len || value`):
-///    - `leaf_i = TaggedHash("LnLeaf", T_i)`
-///    - `nonce_i = TaggedHash("LnNonce" || all_tlvs, T_i)`
-///    - Pair `node_i = bolt12_merkle_branch(&leaf_i, &nonce_i)`
-/// 4. Repeatedly pair adjacent nodes `(2j, 2j+1)` with `bolt12_merkle_branch` until a single
-///    32-byte root remains.
-///
-/// # Errors
-/// Returns an error if the unsigned TLV stream is empty.
+/// Compute the BOLT #12 Merkle root over the TLVs outside the signature range.
+/// Each TLV is paired with a nonce derived from the first TLV and its own type.
 pub fn compute_bolt12_merkle_root(records: &[TlvRecord]) -> Result<[u8; 32]> {
-    let mut unsigned: Vec<TlvRecord> = records
+    compute_merkle_root(records, false)
+}
+
+fn compute_merkle_root(records: &[TlvRecord], legacy_nonce: bool) -> Result<[u8; 32]> {
+    let mut unsigned: Vec<&TlvRecord> = records
         .iter()
         .filter(|r| !(240..=1000).contains(&r.tag))
-        .cloned()
         .collect();
     if unsigned.is_empty() {
         anyhow::bail!("cannot compute BOLT12 Merkle root of empty TLV stream");
     }
     unsigned.sort_by_key(|r| r.tag);
 
-    let all_tlvs = encode_tlv_stream(&unsigned);
-    let mut nonce_tag = Vec::with_capacity(7 + all_tlvs.len());
-    nonce_tag.extend_from_slice(b"LnNonce");
-    nonce_tag.extend_from_slice(&all_tlvs);
+    let mut nonce_tag = b"LnNonce".to_vec();
+    if legacy_nonce {
+        for record in &unsigned {
+            nonce_tag.extend_from_slice(&encode_single_tlv(record));
+        }
+    } else {
+        nonce_tag.extend_from_slice(&encode_single_tlv(unsigned[0]));
+    }
 
-    let mut nodes: Vec<[u8; 32]> = Vec::with_capacity(unsigned.len());
-    for rec in &unsigned {
-        let tlv_bytes = encode_single_tlv(rec);
-        let leaf = bolt12_tagged_hash(b"LnLeaf", &tlv_bytes);
-        let nonce = bolt12_tagged_hash(&nonce_tag, &tlv_bytes);
+    let mut nodes = Vec::with_capacity(unsigned.len());
+    for record in unsigned {
+        let tlv = encode_single_tlv(record);
+        let leaf = bolt12_tagged_hash(b"LnLeaf", &tlv);
+        let nonce = if legacy_nonce {
+            bolt12_tagged_hash(&nonce_tag, &tlv)
+        } else {
+            let mut tlv_type = Vec::with_capacity(9);
+            write_bigsize(record.tag, &mut tlv_type);
+            bolt12_tagged_hash(&nonce_tag, &tlv_type)
+        };
         nodes.push(bolt12_merkle_branch(&leaf, &nonce));
     }
 
@@ -419,8 +420,31 @@ pub fn verify_bolt12_tlv_signature(
     pubkey_hex: &str,
     signature_hex: &str,
 ) -> Result<bool> {
-    let merkle_root = compute_bolt12_merkle_root(records)?;
-    let digest = bolt12_signature_digest(message_name, &merkle_root);
+    let root = compute_bolt12_merkle_root(records)?;
+    verify_bolt12_signature_root(message_name, &root, pubkey_hex, signature_hex)
+}
+
+// The local experimental encodings predate the BOLT #12 nonce calculation.
+fn verify_legacy_wire_signature(
+    message_name: &str,
+    records: &[TlvRecord],
+    pubkey_hex: &str,
+    signature_hex: &str,
+) -> Result<bool> {
+    if verify_bolt12_tlv_signature(message_name, records, pubkey_hex, signature_hex)? {
+        return Ok(true);
+    }
+    let root = compute_merkle_root(records, true)?;
+    verify_bolt12_signature_root(message_name, &root, pubkey_hex, signature_hex)
+}
+
+fn verify_bolt12_signature_root(
+    message_name: &str,
+    merkle_root: &[u8; 32],
+    pubkey_hex: &str,
+    signature_hex: &str,
+) -> Result<bool> {
+    let digest = bolt12_signature_digest(message_name, merkle_root);
     let msg = secp256k1::Message::from_digest_slice(&digest).context("creating Schnorr message")?;
 
     let sig_bytes = hex::decode(signature_hex.trim()).context("invalid signature hex")?;
@@ -875,7 +899,7 @@ impl Bolt12Offer {
         };
         let (_, raw) = decode_bolt12_bech32(self.offer.trim())?;
         let records = decode_tlv_stream(&raw)?;
-        verify_bolt12_tlv_signature("offer", &records, node_id, sig)
+        verify_legacy_wire_signature("offer", &records, node_id, sig)
     }
 }
 
@@ -976,7 +1000,7 @@ impl Bolt12InvoiceRequest {
             return Ok(false);
         };
         let records = self.to_unsigned_tlv_records(offer_id)?;
-        verify_bolt12_tlv_signature("invoice_request", &records, payer_pk, sig)
+        verify_legacy_wire_signature("invoice_request", &records, payer_pk, sig)
     }
 
     /// Encode this `invoice_request` into raw TLV bytes (including `TLV_SIGNATURE` if signed).
@@ -1116,7 +1140,7 @@ impl Bolt12Invoice {
             return Ok(false);
         };
         let records = self.to_unsigned_tlv_records()?;
-        verify_bolt12_tlv_signature("invoice", &records, nid, sig)
+        verify_legacy_wire_signature("invoice", &records, nid, sig)
     }
 
     /// Encode this invoice into a checksumless BOLT #12 Bech32 string (`lni1...` / `lnit1...`).
@@ -1262,7 +1286,7 @@ pub fn parse_bolt12_offer(offer: &str) -> Result<Bolt12Offer> {
         let key = node_id
             .as_ref()
             .context("signed offer missing issuer key")?;
-        if !verify_bolt12_tlv_signature("offer", &decode_tlv_stream(&raw)?, key, sig)? {
+        if !verify_legacy_wire_signature("offer", &decode_tlv_stream(&raw)?, key, sig)? {
             anyhow::bail!("invalid offer signature");
         }
     }
@@ -1371,7 +1395,7 @@ pub fn parse_bolt12_invoice_request(request: &str) -> Result<Bolt12InvoiceReques
     let key = payer_node_id.as_ref().context("missing payer key")?;
     validate_compressed_pubkey_bytes(&hex::decode(key)?)?;
     let sig = signature.as_ref().context("missing request signature")?;
-    if !verify_bolt12_tlv_signature("invoice_request", &decode_tlv_stream(&raw)?, key, sig)? {
+    if !verify_legacy_wire_signature("invoice_request", &decode_tlv_stream(&raw)?, key, sig)? {
         anyhow::bail!("invalid request signature");
     }
     Ok(Bolt12InvoiceRequest {
@@ -1469,7 +1493,7 @@ pub fn parse_bolt12_invoice(invoice: &str) -> Result<Bolt12Invoice> {
         crate::validation::validate_bitcoin_address(address, network_from_hrp(&hrp)?)?;
     }
     let sig = signature.as_ref().context("missing invoice signature")?;
-    if !verify_bolt12_tlv_signature("invoice", &decode_tlv_stream(&raw)?, key, sig)? {
+    if !verify_legacy_wire_signature("invoice", &decode_tlv_stream(&raw)?, key, sig)? {
         anyhow::bail!("invalid invoice signature");
     }
     Ok(Bolt12Invoice {
@@ -1699,4 +1723,66 @@ pub fn validate_bolt12_invoice_against_offer(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod signature_vectors {
+    use super::*;
+
+    #[test]
+    fn verifies_the_bolt_12_signed_invoice_request_vector() {
+        // lightning/bolts, bolt12/signature-test.json, invoice_request vector.
+        let encoded = concat!(
+            "lnr1qqyqqqqqqqqqqqqqqcp4256ypqqkgzshgysy6ct5dpjk6ct5d93kzmpq23ex2ct5d9ek293pqthvwfzadd7j",
+            "ejes8q9lhc4rvjxd022zv5l44g6qah82ru5rdpnpjkppqvjx204vgdzgsqpvcp4mldl3plscny0rt707gvpdh6nd",
+            "ydfacz43euzqhrurageg3n7kafgsek6gz3e9w52parv8gs2hlxzk95tzeswywffxlkeyhml0hh46kndmwf4m6xma",
+            "3tkq2lu04qz3slje2rfthc89vss",
+        );
+        let (_, raw) = decode_bolt12_bech32(encoded).unwrap();
+        let records = decode_tlv_stream(&raw).unwrap();
+        assert_eq!(
+            hex::encode(compute_bolt12_merkle_root(&records).unwrap()),
+            "608407c18ad9a94d9ea2bcdbe170b6c20c462a7833a197621c916f78cf18e624"
+        );
+        let signature = records
+            .iter()
+            .find(|record| record.tag == TLV_SIGNATURE)
+            .unwrap();
+        assert!(verify_bolt12_tlv_signature(
+            "invoice_request",
+            &records,
+            "0324653eac434488002cc06bbfb7f10fe18991e35f9fe4302dbea6d2353dc0ab1c",
+            &hex::encode(&signature.value),
+        )
+        .unwrap());
+
+        let mut altered = records;
+        altered[0].value[0] ^= 1;
+        assert!(!verify_bolt12_tlv_signature(
+            "invoice_request",
+            &altered,
+            "0324653eac434488002cc06bbfb7f10fe18991e35f9fe4302dbea6d2353dc0ab1c",
+            "b8f83ea3288cfd6ea510cdb481472575141e8d8744157f98562d162cc1c472526fdb24befefbdebab4dbb726bbd1b7d8aec057f8fa805187e5950d2bbe0e5642",
+        ).unwrap());
+    }
+
+    #[test]
+    fn accepts_existing_local_signatures_only_on_the_legacy_path() {
+        let records = [TlvRecord {
+            tag: 1,
+            value: vec![1],
+        }];
+        let root = compute_merkle_root(&records, true).unwrap();
+        let digest = bolt12_signature_digest("invoice", &root);
+        let secp = secp256k1::Secp256k1::new();
+        let secret = secp256k1::SecretKey::from_slice(&[1; 32]).unwrap();
+        let keypair = secp256k1::Keypair::from_secret_key(&secp, &secret);
+        let key = hex::encode(keypair.public_key().serialize());
+        let signature = secp
+            .sign_schnorr_no_aux_rand(&secp256k1::Message::from_digest(digest), &keypair)
+            .to_string();
+
+        assert!(verify_legacy_wire_signature("invoice", &records, &key, &signature).unwrap());
+        assert!(!verify_bolt12_tlv_signature("invoice", &records, &key, &signature).unwrap());
+    }
 }
