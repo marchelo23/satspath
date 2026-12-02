@@ -51,7 +51,7 @@ pub use types::{
 /// Initialize the WASM module (better panic messages in JS console).
 /// Call once at startup in Node.js: `init()`.
 #[wasm_bindgen(start)]
-pub fn main() {
+pub fn initialize() {
     #[cfg(feature = "console_error_panic_hook")]
     console_error_panic_hook::set_once();
 }
