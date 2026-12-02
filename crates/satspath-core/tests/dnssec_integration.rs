@@ -1630,7 +1630,7 @@ fn shared_bip353_proof() {
         .collect();
     let now = fixture["valid_from"].as_u64().unwrap().try_into().unwrap();
     let validated = verify_dnssec_zone_chain(
-        &root_trust_anchors().unwrap(),
+        &root_trust_anchors().unwrap(),root_trust_anchors(),
         &chain,
         &txt_name,
         &rrset(&txt_name, RecordType::TXT),
