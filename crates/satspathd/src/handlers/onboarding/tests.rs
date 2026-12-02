@@ -990,6 +990,7 @@ async fn quote_after_production_process_restart(d: &Daemon) -> Value {
             "build",
             "--offline",
             "--quiet",
+            "--message-format=json",
             "--locked",
             "-p",
             "satspathd",
@@ -1007,13 +1008,17 @@ async fn quote_after_production_process_restart(d: &Daemon) -> Value {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let bind = listener.local_addr().unwrap();
     drop(listener);
-    let executable = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(format!("satspathd{}", std::env::consts::EXE_SUFFIX));
+    let executable = String::from_utf8_lossy(&built.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|message| {
+            (message["reason"] == "compiler-artifact"
+                && message["target"]["name"] == "satspathd"
+                && message["target"]["kind"] == json!(["bin"]))
+            .then(|| message["executable"].as_str().map(std::path::PathBuf::from))
+            .flatten()
+        })
+        .expect("Cargo should report the production satspathd binary");
     struct Process(std::process::Child);
     impl Drop for Process {
         fn drop(&mut self) {
