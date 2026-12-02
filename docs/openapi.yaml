@@ -5191,9 +5191,6 @@ components:
           type: string
         lightning_address:
           type: string
-        bolt12_offer:
-          type: string
-          description: Public BOLT12 offer. The daemon checks the offer network and expiry.
         onchain_address:
           type: string
         onchain_pubkey:
@@ -5214,6 +5211,9 @@ components:
         updated_at:
           type: integer
           format: int64
+        bolt12_offer:
+          type: string
+          description: Public BOLT12 offer. The daemon checks the offer network and expiry.
         recovery_policy:
           $ref: '#/components/schemas/RecoveryPolicy'
       description: Public wallet state. Absent fields are omitted. Never contains secret keys.
@@ -5254,9 +5254,6 @@ components:
           description: Must equal the already-verified alias (see challenge/verify), else HTTP 400.
         lightning_address:
           type: string
-        bolt12_offer:
-          type: string
-          description: Public BOLT12 offer. The daemon checks the offer network and expiry.
         onchain_address:
           type: string
           description: Validated against the daemon network.
@@ -5287,6 +5284,9 @@ components:
             - onchain
             - silent_payment
             - ark
+        bolt12_offer:
+          type: string
+          description: Public BOLT12 offer. The daemon checks the offer network and expiry.
         recovery_policy:
           $ref: '#/components/schemas/RecoveryPolicy'
       description: All fields optional. `POST /v1/profile/methods` requires at least one.

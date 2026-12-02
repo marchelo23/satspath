@@ -484,10 +484,8 @@ After the wallet-handoff gate in [#159](https://github.com/satspath/satspath/pul
 validated Bitcoin URIs whose on-chain address, Silent Payment key, or Ark address, network, and exact amount pass
 final validation. A BOLT11 invoice can be validated against its payee, network,
 amount, and expiry, but these quote paths do not generate one. Lightning
-Addresses and LNURL links remain **amount-less receive pointers**. Configure a
-public BOLT12 offer using `bolt12_offer`. Receive requests with `rail: "bolt12"`
-and no `amount_sats` emit `bitcoin:?lno=<offer>` after network and expiry checks.
-Payable BOLT12 quotes and legacy server/key-only Ark pointers fail closed. Configure address-backed Ark
+Addresses and LNURL links remain **amount-less receive pointers**. BOLT12 and
+legacy server/key-only Ark pointers fail closed. Configure address-backed Ark
 with `ark_server`, `ark_pubkey` (compressed contract output key), `ark_address`
 (wallet-generated Bech32m), and `ark_asp_pubkey` (operator pin obtained from the
 wallet/ASP). The output key, operator pin, and mainnet/test-network prefix must
@@ -500,6 +498,10 @@ validated against the daemon network); remove it independently with
 `bitcoin:?sp=<key>` or `bitcoin:<address>?sp=<key>`, appending `&amount=<BTC>`
 when an amount is requested. Without a rail, receive
 prefers on-chain when `amount_sats` is set and Lightning otherwise.
+
+For a BOLT12 receive offer, configure `bolt12_offer` and send `rail: "bolt12"`
+to `/v1/receive` without `amount_sats`. The daemon checks the network and expiry
+before returning `bitcoin:?lno=<offer>`. See [BOLT12 receive](bolt12_handling.md#daemon-receive-offers).
 
 **Silent Payments compatibility note:** receive, quote, pay, and send responses
 can now contain `sp` URIs, including SP-only methods without a static address.

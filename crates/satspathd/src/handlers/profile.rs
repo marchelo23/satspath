@@ -170,7 +170,6 @@ pub(crate) fn apply_method_updates(
         validate_bitcoin_address, validate_compressed_pubkey, validate_lightning_address,
     };
     let has_method = body.lightning_address.is_some()
-        || body.bolt12_offer.is_some()
         || body.onchain_address.is_some()
         || body.onchain_pubkey.is_some()
         || body.silent_payment_address.is_some()
@@ -179,7 +178,8 @@ pub(crate) fn apply_method_updates(
         || body.ark_address.is_some()
         || body.ark_asp_pubkey.is_some()
         || !body.remove_methods.is_empty()
-        || body.recovery_policy.is_some();
+        || body.recovery_policy.is_some()
+        || body.bolt12_offer.is_some();
     if !allow_empty && !has_method {
         anyhow::bail!("provide at least one receive method");
     }
@@ -192,7 +192,6 @@ pub(crate) fn apply_method_updates(
     for method in &body.remove_methods {
         match method.as_str() {
             "lightning" => wallet.lightning_address = None,
-            "bolt12" => wallet.bolt12_offer = None,
             "onchain" => {
                 wallet.onchain_address = None;
                 wallet.onchain_pubkey = None;
@@ -204,28 +203,13 @@ pub(crate) fn apply_method_updates(
                 wallet.ark_pubkey = None;
                 wallet.ark_address = None;
             }
+            "bolt12" => wallet.bolt12_offer = None,
             _ => anyhow::bail!("unknown payment method removal: {method}"),
         }
     }
     if let Some(addr) = body.lightning_address {
         validate_lightning_address(&addr)?;
         wallet.lightning_address = Some(addr);
-    }
-    if let Some(offer) = body.bolt12_offer {
-        let method = satspath_core::PaymentMethod::Lightning {
-            label: "BOLT12 Offer".into(),
-            lightning_address: None,
-            lnurl: None,
-            bolt12: Some(offer.clone()),
-            receiver_pubkey: None,
-        };
-        satspath_router::handoff::validate_payload(
-            &method,
-            &format!("bitcoin:?lno={offer}"),
-            network,
-            None,
-        )?;
-        wallet.bolt12_offer = Some(offer);
     }
     if let Some(addr) = body.onchain_address {
         validate_bitcoin_address(&addr, crate::types::bitcoin_network(network))?;
@@ -281,6 +265,22 @@ pub(crate) fn apply_method_updates(
         }
         (None, None) => {}
         _ => anyhow::bail!("ark_address and ark_asp_pubkey must be provided together"),
+    }
+    if let Some(offer) = body.bolt12_offer {
+        let method = satspath_core::PaymentMethod::Lightning {
+            label: "BOLT12 Offer".into(),
+            lightning_address: None,
+            lnurl: None,
+            bolt12: Some(offer.clone()),
+            receiver_pubkey: None,
+        };
+        satspath_router::handoff::validate_payload(
+            &method,
+            &format!("bitcoin:?lno={offer}"),
+            network,
+            None,
+        )?;
+        wallet.bolt12_offer = Some(offer);
     }
     wallet.updated_at = Some(now());
     Ok(())
