@@ -806,6 +806,229 @@
       "expected": {
         "decision": "reject"
       }
+    },
+    {
+      "id": "rotation-signed-successor",
+      "kind": "rotation_history",
+      "input": {
+        "previous": {
+          "profile": {
+            "alias": "fixture@example.com",
+            "identity_pubkey": "031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+            "methods": [
+              {
+                "address": "bc1qztwy6xen3zdtt7z0vrgapmjtfz8acjkfp5fp7l",
+                "descriptor_hint": null,
+                "label": "Bitcoin",
+                "network": "Mainnet",
+                "pubkey_hint": null,
+                "type": "Onchain"
+              }
+            ],
+            "pqc_required": false,
+            "revoked": false,
+            "sequence": 1,
+            "updated_at": 1700000000
+          },
+          "signature": "28c38c6906e50084dcb307b6d64a2710181680f045c339458864f5a24eff18210d9f3c16c74b2e5e2ecc656324b496d68ffa8a876c0a01f8881c095cf7afc550"
+        },
+        "successor": {
+          "profile": {
+            "alias": "fixture@example.com",
+            "identity_pubkey": "024d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766",
+            "methods": [
+              {
+                "address": "bc1qztwy6xen3zdtt7z0vrgapmjtfz8acjkfp5fp7l",
+                "descriptor_hint": null,
+                "label": "Bitcoin",
+                "network": "Mainnet",
+                "pubkey_hint": null,
+                "type": "Onchain"
+              }
+            ],
+            "pqc_required": false,
+            "revoked": false,
+            "rotation": {
+              "acceptance_signature": "3973938ee05e436f0b9ed5a34a37265356e34f48588b0fd151b79c4e347632954b636ff5cf845f70ec5c6d6d573a7cd7fb4a5340e1fd7a8088b26912d40dc70f",
+              "authorization_signature": "42a30bfae87eec9c38d6590c008711cdd4be9aa691bb2ccd1fe1ee8a8f712a2160c0e522a7fd350611ae19919dc9fa2a4e462721c0833b0d6f2c11535bcc31d9",
+              "identifier_hash": "b38cf9b1a364fd8d989e9c4cf47779ce026cb88c01fb781da20e32cdb4f122d6",
+              "new_pubkey": "024d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766",
+              "previous_event_hash": "0101010101010101010101010101010101010101010101010101010101010101",
+              "previous_pubkey": "031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+              "rotated_at": 1796246137,
+              "sequence": 2,
+              "version": 1
+            },
+            "sequence": 2,
+            "updated_at": 1700000000
+          },
+          "signature": "cb4e99d2f8e0168bb8beffe5ccc24ed25f9e1826fbddedd24ea3e88021377c0b7ac61cb52b82ab4ae4b7a7770fc41fb1ae999bb6eb8be376d2e435b2eab7be58"
+        }
+      },
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "resolver-conflicting-valid-profiles",
+      "kind": "resolver_disagreement",
+      "input": {
+        "as_of": 1700000000,
+        "profiles": [
+          {
+            "profile": {
+              "alias": "fixture@example.com",
+              "identity_pubkey": "031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+              "methods": [
+                {
+                  "address": "bc1qztwy6xen3zdtt7z0vrgapmjtfz8acjkfp5fp7l",
+                  "descriptor_hint": null,
+                  "label": "Bitcoin",
+                  "network": "Mainnet",
+                  "pubkey_hint": null,
+                  "type": "Onchain"
+                }
+              ],
+              "pqc_required": false,
+              "revoked": false,
+              "sequence": 1,
+              "updated_at": 1700000000
+            },
+            "signature": "28c38c6906e50084dcb307b6d64a2710181680f045c339458864f5a24eff18210d9f3c16c74b2e5e2ecc656324b496d68ffa8a876c0a01f8881c095cf7afc550"
+          },
+          {
+            "profile": {
+              "alias": "fixture@example.com",
+              "identity_pubkey": "031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+              "methods": [],
+              "pqc_required": false,
+              "revoked": false,
+              "sequence": 1,
+              "updated_at": 1700000000
+            },
+            "signature": "31751f861f249881df9467ffa5b8158727658c96895ed7b9601fde679fe44b7093c6b6426dbacadc7fc33d9e17ce47e40228f121d19b0d0595ba275c1ed987f7"
+          }
+        ]
+      },
+      "expected": {
+        "decision": "reject"
+      }
+    },
+    {
+      "id": "payment-intent-denied",
+      "kind": "payment_intent_approval",
+      "input": {
+        "intent": {
+          "recipient_identity": "fixture@example.com",
+          "verified_identity_key": "031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+          "selected_capability": {
+            "address": "bc1qztwy6xen3zdtt7z0vrgapmjtfz8acjkfp5fp7l",
+            "descriptor_hint": null,
+            "label": "Bitcoin",
+            "network": "Mainnet",
+            "pubkey_hint": null,
+            "type": "Onchain"
+          },
+          "network": "Mainnet",
+          "amount_sats": 1,
+          "destination": "bc1qztwy6xen3zdtt7z0vrgapmjtfz8acjkfp5fp7l",
+          "estimated_fee_sats": 100,
+          "max_fee_sats": 200,
+          "expiry": null,
+          "resolver_sources": [
+            "local_registry"
+          ],
+          "verification_status": {
+            "profile_signature_verified": true,
+            "identifier_verified": true,
+            "key_continuity_verified": true,
+            "transparency_verified": true
+          }
+        },
+        "confirmed": false
+      },
+      "expected": {
+        "approved": false,
+        "digest": "85dc014ffbd2a70844c3eb26669fa5aacf0cd1dba62b2c276e7bb8b6f567d9e4"
+      }
+    },
+    {
+      "id": "payment-intent-approved",
+      "kind": "payment_intent_approval",
+      "input": {
+        "intent": {
+          "recipient_identity": "fixture@example.com",
+          "verified_identity_key": "031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+          "selected_capability": {
+            "address": "bc1qztwy6xen3zdtt7z0vrgapmjtfz8acjkfp5fp7l",
+            "descriptor_hint": null,
+            "label": "Bitcoin",
+            "network": "Mainnet",
+            "pubkey_hint": null,
+            "type": "Onchain"
+          },
+          "network": "Mainnet",
+          "amount_sats": 1,
+          "destination": "bc1qztwy6xen3zdtt7z0vrgapmjtfz8acjkfp5fp7l",
+          "estimated_fee_sats": 100,
+          "max_fee_sats": 200,
+          "expiry": null,
+          "resolver_sources": [
+            "local_registry"
+          ],
+          "verification_status": {
+            "profile_signature_verified": true,
+            "identifier_verified": true,
+            "key_continuity_verified": true,
+            "transparency_verified": true
+          }
+        },
+        "confirmed": true
+      },
+      "expected": {
+        "approved": true,
+        "digest": "85dc014ffbd2a70844c3eb26669fa5aacf0cd1dba62b2c276e7bb8b6f567d9e4"
+      }
+    },
+    {
+      "id": "public-handoff-exact",
+      "kind": "public_handoff",
+      "input": {
+        "method": {
+          "address": "bc1qztwy6xen3zdtt7z0vrgapmjtfz8acjkfp5fp7l",
+          "descriptor_hint": null,
+          "label": "Bitcoin",
+          "network": "Mainnet",
+          "pubkey_hint": null,
+          "type": "Onchain"
+        },
+        "uri": "bitcoin:bc1qztwy6xen3zdtt7z0vrgapmjtfz8acjkfp5fp7l?amount=0.00000001",
+        "amount_sats": 1,
+        "network": "Mainnet"
+      },
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "public-handoff-changed-amount",
+      "kind": "public_handoff",
+      "input": {
+        "method": {
+          "address": "bc1qztwy6xen3zdtt7z0vrgapmjtfz8acjkfp5fp7l",
+          "descriptor_hint": null,
+          "label": "Bitcoin",
+          "network": "Mainnet",
+          "pubkey_hint": null,
+          "type": "Onchain"
+        },
+        "uri": "bitcoin:bc1qztwy6xen3zdtt7z0vrgapmjtfz8acjkfp5fp7l?amount=0.00000002",
+        "amount_sats": 1,
+        "network": "Mainnet"
+      },
+      "expected": {
+        "valid": false
+      }
     }
   ]
 }

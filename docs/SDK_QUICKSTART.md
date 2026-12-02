@@ -36,6 +36,16 @@ Nostr relay discovery, persistent continuity, and transparency evidence are
 available through native SatsPath. Browser BIP-353 discovery is exposed
 separately through [`Bip353Resolver`](bip353_dns_resolution.md#browser-wasm).
 
+| Capability | Browser WASM | Native Rust |
+| --- | --- | --- |
+| Signed profile and crypto | Shared core validation | Shared core validation |
+| Local registry | In-memory state per resolver | On-disk registry and continuity policy |
+| HTTPS discovery | Browser fetch and CORS | Native HTTP with DNS-address checks |
+| Nostr | Available through native core | NIP-05 and relay resolver |
+| BIP-353 | DoH with local RFC 9102 DNSSEC proof validation, separate discovery API | Hickory local DNSSEC in the resolver chain |
+| Payable quote | On-chain BIP-21 preview | Policy-gated multi-rail handoffs |
+| Approval and transparency | Host consumes and verifies separately | Native PaymentIntent and transparency validation |
+
 ### Native Rust
 
 Use workspace source dependencies, adjusting paths for your application's location:

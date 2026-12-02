@@ -159,12 +159,12 @@ Evidence: [publishing](.github/workflows/publish.yml),
 
 ### H4 · P1 — Consumable SDK/WASM and conformance
 
-- [ ] Fix or explicitly scope local registry, Nostr, serialization, and BIP-353
+- [x] Fix or explicitly scope local registry, Nostr, serialization, and BIP-353
   in WASM; test compatibility with native resolver contracts where applicable.
-- [ ] Compile the TypeScript quickstart against generated declarations and install
+- [x] Compile the TypeScript quickstart against generated declarations and install
   the resulting package in a clean project; do not document nonexistent packages.
-- [ ] Add a wasm32 build and browser resolve→quote smoke test before publishing.
-- [ ] Run documentation tests in CI and extend conformance with positive rotation,
+- [x] Add a wasm32 build and browser resolve→quote smoke test before publishing.
+- [x] Run documentation tests in CI and extend conformance with positive rotation,
   `PaymentIntent`, handoff, and authenticated conflicts, without converting SKIP to PASS.
 
 **Acceptance:** compilable Rust/TypeScript examples, real WASM artifact testing,
@@ -172,7 +172,8 @@ and an explicit native/browser difference matrix, including DNSSEC evidence.
 
 Evidence: [WASM resolver](crates/satspath-wasm/src/resolver.rs),
 [WASM router](crates/satspath-wasm/src/router.rs),
-[conformance](crates/satspath-conformance/README.md), [CI](.github/workflows/ci.yml).
+[conformance](crates/satspath-conformance/README.md), [WASM CI](.github/workflows/wasm.yml).
+Npm publication is tracked separately in #189.
 
 ### H5 · P1 — Integrated Lightning and host wallets
 

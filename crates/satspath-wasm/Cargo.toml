@@ -55,3 +55,16 @@ serde-wasm-bindgen = "0.6"
 [dev-dependencies]
 wasm-bindgen-test = "0.3"
 secp256k1 = { version = "0.29", default-features = false, features = ["global-context"] }
+
+[package.metadata.wasm-pack.profile.release]
+# Cargo strips the WebAssembly target-features section in the workspace release
+# profile. Tell Binaryen which stable browser features the Rust target uses.
+wasm-opt = [
+    "-Oz",
+    "--enable-bulk-memory",
+    "--enable-reference-types",
+    "--enable-sign-ext",
+    "--enable-mutable-globals",
+    "--enable-nontrapping-float-to-int",
+    "--enable-multivalue",
+]

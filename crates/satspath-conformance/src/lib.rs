@@ -1,8 +1,11 @@
 //! Offline reference vectors and comparison of external SDK observations.
 //! These checks never sign payments or handle wallet credentials.
 
+#![doc = include_str!("../../../docs/SDK_QUICKSTART.md")]
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
 use satspath_core::crypto::{
@@ -70,6 +73,29 @@ struct ResolverComparison {
     /// Fixed Unix time keeps the signed-profile vectors reproducible after expiry.
     as_of: i64,
     profiles: Vec<SignedPaymentProfile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PaymentIntentApproval {
+    intent: satspath_router::PaymentIntent,
+    confirmed: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublicHandoff {
+    method: PaymentMethod,
+    uri: String,
+    amount_sats: u64,
+    network: BitcoinNetwork,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RotationHistory {
+    previous: SignedPaymentProfile,
+    successor: SignedPaymentProfile,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -378,6 +404,43 @@ fn evaluate(vector: &Vector) -> Result<Option<Value>, String> {
             let agree =
                 !bytes.is_empty() && bytes.iter().all(|item| item.is_some() && item == &bytes[0]);
             json!({"decision": if agree { "accept" } else { "reject" }})
+        }
+        "rotation_history" => {
+            let pair: RotationHistory =
+                serde_json::from_value(vector.input.clone()).map_err(|e| e.to_string())?;
+            json!({"valid": verify_signed_profile(&pair.previous).unwrap_or(false)
+                && satspath_core::verify_key_rotation(&pair.previous, &pair.successor).unwrap_or(false)})
+        }
+        "payment_intent_approval" => {
+            let check: PaymentIntentApproval =
+                serde_json::from_value(vector.input.clone()).map_err(|e| e.to_string())?;
+            let digest = check
+                .intent
+                .canonical_bytes()
+                .ok()
+                .map(|bytes| hex::encode(Sha256::digest(bytes)));
+            json!({"digest": digest, "approved": check.intent.approve(check.confirmed).is_ok()})
+        }
+        "public_handoff" => {
+            let check: PublicHandoff =
+                serde_json::from_value(vector.input.clone()).map_err(|e| e.to_string())?;
+            if !matches!(check.method, PaymentMethod::Onchain { .. }) {
+                return Ok(None);
+            }
+            let network = match check.network {
+                BitcoinNetwork::Mainnet => "mainnet",
+                BitcoinNetwork::Testnet => "testnet",
+                BitcoinNetwork::Signet => "signet",
+                BitcoinNetwork::Regtest => "regtest",
+            };
+            let valid = satspath_router::handoff::validate_payload(
+                &check.method,
+                &check.uri,
+                network,
+                Some(check.amount_sats),
+            )
+            .is_ok();
+            json!({"valid": valid})
         }
         "payment_intent" | "wallet_handoff" => return Ok(None),
         _ => return Ok(None),

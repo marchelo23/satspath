@@ -38,12 +38,15 @@ requested alias. The resolver-disagreement vectors use a fixed `as_of` timestamp
 and the protocol's 60-second expiry grace so their outcomes do not change as
 wall-clock time advances. CI runs these vectors through `cargo test --workspace`.
 
-**Not yet demonstrated:** wallet execution, BIP-353 DNSSEC chain validation,
-positive rotation history, PaymentIntent approval (#173) and authenticated
-resolver conflict policy (#174). These cannot be claimed PASS from this suite
-until executable adapters and vectors are added.
-The `rotation-invalid` vector checks malformed encoding only; it does not
-exercise authorization, acceptance, replay or event-chain continuity.
-The current negative resolver vectors exercise invalid signatures, not a
-conflict between two independently valid signed profiles or a valid signed
-revocation. Those cases remain pending until authenticated fixtures exist.
+Positive `rotation_history` vectors verify the old profile, its authorization
+and acceptance signatures, and the successor profile. The
+`resolver-conflicting-valid-profiles` case presents two genuinely signed
+profiles with different contents and requires rejection. The
+`payment_intent_approval` vectors check the RFC 8785 digest and confirm that
+the result requires explicit approval. The `public_handoff` vectors verify
+an exact one-satoshi URI and reject an amount change.
+
+The captured BIP-353 proof in `vectors/bip353-dnssec.json` runs in separate
+native Hickory and browser WASM tests using a recorded validation time. Live
+wallet execution and production resolver deployment remain outside the
+conformance suite.

@@ -83,7 +83,7 @@ satspath/
 | **`satspathd`** | **IMPLEMENTED** | Server-to-server daemon exposing authenticated profile endpoints, transparency logs, signed checkpoints, and rate-limiting defenses. |
 | **`satspath-witness`**| **COMPONENTS IMPLEMENTED** | Cosigning/verification library plus gossip monitor binary. Not a complete daemon-integrated witness service or deployed federation. |
 | **`satspath-conformance`** | **INCREMENTAL** | Runner/vectors with [explicit coverage limits](../crates/satspath-conformance/README.md). |
-| **`satspath-wasm`** | **PREVIEW** | Separate browser implementation, not a build of the native core; local/Nostr resolution and native parity remain incomplete. |
+| **`satspath-wasm`** | **PREVIEW** | Shared native profile validation. Browser transports support a local registry, HTTPS, and DNSSEC BIP-353 discovery. Nostr and durable continuity use native core. |
 | **`satspath-swaps`** | **EXPERIMENTAL**| Testnet/regtest scaffolding for Boltz v2 swaps. Encrypted local store (AES-256-GCM) and claim/refund tx builders for testnet only. |
 | **`satspath-pqc`** | **RESEARCH** | Research prototype testing hybrid classical + post-quantum signatures (`secp256k1` + ML-DSA-65). Not part of the production safety claim. |
 

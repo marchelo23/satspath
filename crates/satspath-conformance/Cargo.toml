@@ -6,6 +6,9 @@ description = "Machine-readable SatsPath conformance runner"
 
 [dependencies]
 satspath-core = { path = "../satspath-core" }
+satspath-router = { path = "../satspath-router" }
+sha2 = { workspace = true }
+hex = { workspace = true }
 bitcoin = { workspace = true }
 clap = { workspace = true }
 serde = { workspace = true }
