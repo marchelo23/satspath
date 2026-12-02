@@ -754,7 +754,6 @@ mod tests {
     #[test]
     fn lightning_proof_attachment_binds_receiver_and_drops_proof_on_replacement() {
         use crate::handlers::profile::{attach_method_proof_with_page, update_profile_methods};
-        use crate::types::MethodProofRequest;
         use satspath_core::{attach_well_known_proof, ProofType};
         use satspath_router::lightning::{lightning_ownership_body, lightning_ownership_url};
 
@@ -797,8 +796,11 @@ mod tests {
             Some(issued + 3600),
         )
         .unwrap();
-        let proof = || MethodProofRequest {
-            verification: verification.clone(),
+        let proof = || {
+            serde_json::from_value(serde_json::json!({
+                "verification": verification.clone()
+            }))
+            .unwrap()
         };
         assert!(attach_method_proof_with_page(&state, proof(), None).is_err());
         assert!(attach_method_proof_with_page(&state, proof(), Some("changed")).is_err());
