@@ -715,11 +715,7 @@ fn verify_nsec3_coverage(
                     return false;
                 }
             }
-            if !find_covering_entry(&wildcard, true) {
-                return false;
-            }
-
-            true
+            find_covering_entry(&wildcard, true)
         }
         _ => false,
     }
