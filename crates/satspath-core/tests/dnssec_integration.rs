@@ -1576,3 +1576,68 @@ async fn test_live_dnssec_bogus_domain_fails_closed() {
     let res = resolver.query_txt("dnssec-failed.org").await;
     assert!(res.is_err());
 }
+
+/// Both independently implemented DNSSEC verifiers consume the same captured BIP-353 proof.
+#[test]
+fn shared_bip353_proof() {
+    use hickory_resolver::proto::serialize::binary::{BinDecodable, BinDecoder};
+
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../satspath-conformance/vectors/bip353-dnssec.json"
+    ))
+    .unwrap();
+    let txt_name = Name::from_ascii(fixture["name"].as_str().unwrap()).unwrap();
+    let proof = hex::decode(fixture["proof_hex"].as_str().unwrap()).unwrap();
+    let mut decoder = BinDecoder::new(&proof);
+    let mut records = Vec::new();
+    while !decoder.is_empty() {
+        records.push(Record::read(&mut decoder).unwrap());
+    }
+
+    let rrset = |name: &Name, record_type| {
+        records
+            .iter()
+            .filter(|rr| rr.name() == name && rr.record_type() == record_type)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let signatures = |name: &Name, record_type| {
+        records
+            .iter()
+            .filter(|rr| rr.name() == name)
+            .filter_map(|rr| match rr.data() {
+                Some(RData::DNSSEC(DNSSECRData::RRSIG(sig)))
+                    if sig.type_covered() == record_type =>
+                {
+                    Some(sig.clone())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let chain: Vec<_> = [".", "com.", "mattcorallo.com."]
+        .into_iter()
+        .map(|zone| {
+            let zone_name = Name::from_ascii(zone).unwrap();
+            DnssecZoneLink {
+                dnskey_records: rrset(&zone_name, RecordType::DNSKEY),
+                dnskey_rrsigs: signatures(&zone_name, RecordType::DNSKEY),
+                parent_ds_records: rrset(&zone_name, RecordType::DS),
+                parent_ds_rrsigs: signatures(&zone_name, RecordType::DS),
+                zone_name,
+            }
+        })
+        .collect();
+    let now = fixture["valid_from"].as_u64().unwrap().try_into().unwrap();
+    let validated = verify_dnssec_zone_chain(
+        &root_trust_anchors().unwrap(),
+        &chain,
+        &txt_name,
+        &rrset(&txt_name, RecordType::TXT),
+        &signatures(&txt_name, RecordType::TXT),
+        now,
+    )
+    .unwrap();
+    let (_, uri) = satspath_core::bip353::validated_bitcoin_record(&validated).unwrap();
+    assert_eq!(uri, fixture["uri"].as_str().unwrap());
+}

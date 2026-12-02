@@ -28,3 +28,5 @@ jobs:
       - run: cargo test -p satspath-conformance
       - run: cargo test -p satspath-wasm
       - run: wasm-pack test --node crates/satspath-wasm --test integration
+      - run: wasm-pack test --node crates/satspath-wasm --lib
+      - run: cargo test -p satspath-core --test dnssec_integration shared_bip353_proof

@@ -246,7 +246,34 @@ mod tests {
         ser::write_rr,
     };
 
-    #[test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn valid_proof_and_signature_failures_match_shared_vectors() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../satspath-conformance/vectors/bip353-dnssec.json"
+        ))
+        .unwrap();
+        let name: Name = fixture["name"].as_str().unwrap().try_into().unwrap();
+        let valid_from = fixture["valid_from"].as_i64().unwrap();
+        let expires = fixture["expires"].as_i64().unwrap();
+        let mut proof = hex::decode(fixture["proof_hex"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            checked_instruction(&proof, &name, 3600, valid_from),
+            Ok((fixture["uri"].as_str().unwrap().into(), 3600))
+        );
+        assert_eq!(
+            checked_instruction(&proof, &name, 3600, expires),
+            Err(Bip353Error::DnssecBogus)
+        );
+        *proof.last_mut().unwrap() ^= 1;
+        assert_eq!(
+            checked_instruction(&proof, &name, 3600, valid_from),
+            Err(Bip353Error::DnssecBogus)
+        );
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
     fn unsigned_txt_fails_closed() {
         let name: Name = "alice.user._bitcoin-payment.example.com."
             .try_into()
@@ -272,7 +299,8 @@ mod tests {
         );
     }
 
-    #[test]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
     fn both_providers_must_agree() {
         let first = || Ok(("bitcoin:first".into(), 300));
         assert_eq!(
