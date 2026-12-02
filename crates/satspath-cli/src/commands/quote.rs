@@ -9,8 +9,9 @@ use satspath_core::{
     PaymentMethod,
 };
 use satspath_router::{
-    handoff::validate_payload, lightning::fetch_verified_method_invoice, select_route,
-    QuoteResponse, RouteRequest,
+    handoff::validate_payload,
+    lightning::{fetch_verified_method_invoice, lightning_address},
+    select_route, QuoteResponse, RouteRequest,
 };
 
 use super::{
