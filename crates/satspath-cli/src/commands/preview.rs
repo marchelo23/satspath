@@ -12,8 +12,8 @@ use satspath_core::{
     BitcoinNetwork, ExecutionMode, PaymentMethod, SatsPathError, SignedPaymentProfile,
 };
 use satspath_router::{
-    fetch_invoice, fetch_lnurl_metadata, handoff::validate_payload,
-    lightning::verify_invoice_amount, select_route, RouteQuote, RouteRequest,
+    handoff::validate_payload, lightning::fetch_verified_method_invoice, select_route, RouteQuote,
+    RouteRequest,
 };
 use serde::Serialize;
 
@@ -307,20 +307,11 @@ async fn method_preview(
             lightning_address,
             lnurl,
             bolt12,
-            receiver_pubkey,
             ..
         } => {
             let qr = if fetch_lnurl_invoice {
-                if receiver_pubkey.is_none() {
-                    anyhow::bail!("Lightning invoice requires a verified receiver public key");
-                }
-                let address = lightning_address.as_deref().ok_or_else(|| {
-                    anyhow::anyhow!("--fetch-lnurl-invoice requires a Lightning Address.")
-                })?;
-                let meta = fetch_lnurl_metadata(address).await?;
-                let invoice = fetch_invoice(&meta, amount_sats, None).await?;
-                verify_invoice_amount(&invoice, amount_sats)?;
-                invoice
+                fetch_verified_method_invoice(&quote.selected_method, amount_sats, "mainnet")
+                    .await?
             } else if let Some(address) = lightning_address {
                 format!("lightning:{}", address.to_ascii_lowercase())
             } else if let Some(url) = lnurl {

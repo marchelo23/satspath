@@ -9,8 +9,8 @@ use satspath_core::{
     PaymentMethod,
 };
 use satspath_router::{
-    fetch_invoice, fetch_lnurl_metadata, handoff::validate_payload, lightning::lightning_address,
-    select_route, QuoteResponse, RouteRequest,
+    handoff::validate_payload, lightning::fetch_verified_method_invoice, select_route,
+    QuoteResponse, RouteRequest,
 };
 
 use super::{
@@ -95,24 +95,8 @@ pub async fn cmd_quote(alias: &str, amount_sats: u64) -> Result<()> {
 
         if matches!(quote.selected_method, PaymentMethod::Lightning { .. }) {
             let has_fallback = routable.profile.methods.len() > 1;
-            let ln_result = async {
-                if matches!(
-                    quote.selected_method,
-                    PaymentMethod::Lightning {
-                        receiver_pubkey: None,
-                        ..
-                    }
-                ) {
-                    anyhow::bail!("Lightning invoice requires a verified receiver public key");
-                }
-                let ln_addr = lightning_address(&quote.selected_method)
-                    .ok_or_else(|| anyhow::anyhow!("no Lightning Address in method"))?;
-                let meta = fetch_lnurl_metadata(ln_addr).await?;
-                let invoice = fetch_invoice(&meta, amount_sats, None).await?;
-                validate_quote_qr(&quote.selected_method, &invoice, amount_sats)?;
-                Ok::<String, anyhow::Error>(invoice)
-            }
-            .await;
+            let ln_result =
+                fetch_verified_method_invoice(&quote.selected_method, amount_sats, "mainnet").await;
 
             match ln_result {
                 Ok(invoice) => break (quote, Some(Ok(invoice))),
