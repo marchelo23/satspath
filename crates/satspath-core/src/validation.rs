@@ -135,11 +135,10 @@ pub fn assert_no_private_material(payload: &str) -> Result<()> {
         return Err(SatsPathError::PrivateMaterialRejected((*term).into()));
     }
 
-    let word_count = payload
+    let words = lower
         .split(|c: char| !c.is_ascii_alphabetic())
-        .filter(|word| word.len() >= 3)
-        .count();
-    if word_count >= 12 && lower.contains("seed") {
+        .filter(|word| word.len() >= 3);
+    if words.clone().any(|word| word == "seed") && words.count() >= 12 {
         return Err(SatsPathError::PrivateMaterialRejected(
             "seed phrase-like payload".into(),
         ));
@@ -552,5 +551,17 @@ mod tests {
             receiver_pubkey: None,
         }];
         assert!(validate_public_profile(&profile).is_err());
+    }
+}
+
+#[cfg(test)]
+mod private_material_tests {
+    use super::assert_no_private_material;
+
+    #[test]
+    fn seed_heuristic_checks_a_whole_word() {
+        let words = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo";
+        assert!(assert_no_private_material(&format!("{words} abcseedxyz")).is_ok());
+        assert!(assert_no_private_material(&format!("{words} SEED")).is_err());
     }
 }
