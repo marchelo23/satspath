@@ -35,26 +35,28 @@ dispatch reject BOLT12 until protocol-aware validation and wallet approval
 integration are complete. An offer is not an amount-bound invoice. See
 [PaymentIntent gates](payment_intent.md).
 
-## HTTP proxy is a scaffold, not a working backend
+## BOLT12 HTTP proxy
 
-The native HTTP helper reads `SATSPATH_BOLT12_PROXY` and requests
-`/invoice?offer=...&amount_msats=...`. The optional
-[WASM helper](../crates/satspath-wasm/src/bolt12.rs) builds a similar URL.
+The native HTTP helper reads `SATSPATH_BOLT12_PROXY`. It uses the same
+`GET /invoice?offer=<offer>&amount_msats=<millisatoshis>` contract as the optional
+[WASM helper](../crates/satspath-wasm/src/bolt12.rs). The
+[worker](../proxy-workers/bolt12/src/index.ts) returns `{"invoice":"lni1..."}` on
+success, HTTP 400 for invalid inputs, and HTTP 503 when the backend is missing or
+misconfigured. Backend failures return HTTP 502 and timeouts return HTTP 504.
 
-The checked-in [worker](../proxy-workers/bolt12/src/index.ts), however, exposes
-`/resolve/:offer?amount=...` and returns `lnbc1dummy_invoice_resolved_from_bolt12_offer`.
-Its backend CLN/LDK communication is TODO. The client/worker contracts do not
-currently match; setting a proxy URL does not create a usable invoice service.
-Do not use that response as a payable invoice or claim deployment of an example
-URL from source constants.
+Set `CLN_REST_ORIGIN` to the HTTPS origin of a Core Lightning REST service and
+store `CLN_FETCHINVOICE_RUNE` as a Worker secret. Restrict the rune to the
+`fetchinvoice` RPC. The worker sends the offer and exact millisatoshi amount to
+`POST /v1/fetchinvoice`. See the [Core Lightning RPC reference](https://docs.corelightning.org/reference/fetchinvoice).
 
-## Completion criteria
+The worker and the WASM helper check the invoice encoding. The native HTTP
+helper also validates the parsed invoice against the offer, amount, network and
+expiry. Worker tests exercise the REST contract with a mocked node. A live
+Core Lightning round trip and independently validated WASM payable routing
+remain covered by the H8 gate.
 
-Tracked in [roadmap H8 / #208](https://github.com/satspath/satspath/issues/208):
+## Remaining verification
 
-1. Unify the client/proxy contract, including amount units and error responses.
-2. Replace dummy responses with an explicitly configured real node transport.
-3. Validate the invoice against offer, payee, amount, chain, expiry and signatures.
-4. Integrate explicit host approval and retain wallet-controlled signing/execution.
-5. Record versions and reproducible external wallet evidence before removing the
-   corresponding handoff gate. Keep test-network evidence distinct from mainnet.
+[Roadmap H8 / #208](https://github.com/satspath/satspath/issues/208) tracks the
+live Core Lightning round trip and the payable rollout gates. Host wallet
+approval, execution and external wallet evidence have their own rollout steps.

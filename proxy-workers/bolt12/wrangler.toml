@@ -2,6 +2,8 @@ name = "satspath-bolt12-proxy"
 main = "src/index.ts"
 compatibility_date = "2024-02-22"
 
+# Configure the HTTPS origin for Core Lightning's REST plugin when deploying.
 # [vars]
-# LIGHTNING_NODE_URL = "http://your-node:port"
-# LIGHTNING_NODE_MACAROON = "hex..."
+# CLN_REST_ORIGIN = "https://cln.example.com"
+
+# Store CLN_FETCHINVOICE_RUNE as a Worker secret.
