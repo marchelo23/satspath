@@ -1201,8 +1201,10 @@ paths:
       tags:
       - Resolution & Routing
       summary: Wallet handoff (never executes payment)
-      description: Returns a validated, amount-bound on-chain BIP-21 payload and QR for an external
-        wallet, or `no_route`. The daemon never moves funds. **Requires Bearer.**
+      description: Returns a validated, amount-bound handoff and QR for an external wallet, or
+        `no_route`. Lightning requires verified ownership and a BOLT11 invoice bound to the
+        configured receiver key, amount, network and expiry. The daemon never moves funds.
+        **Requires Bearer.**
       operationId: pay
       requestBody:
         required: true

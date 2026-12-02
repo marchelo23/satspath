@@ -1,8 +1,8 @@
 //! Black-box end-to-end tests for the `satspathd` HTTP API.
 //!
-//! Every test spawns the real daemon binary on a random loopback port with an
-//! isolated `--home`, then drives it only through HTTP — exactly like a wallet
-//! or dashboard would.
+//! CI tests spawn the real daemon binary on a random loopback port with an
+//! isolated `--home`. The live Lightning test uses a configured loopback daemon.
+//! Tests interact with the daemon through HTTP.
 //!
 //! Test groups (selected by name prefix in CI):
 //! - no prefix:      must pass on every PR (`cargo test -p satspathd --test e2e_daemon_flow`).
@@ -534,6 +534,124 @@ async fn live_bip353_strict_dnssec_resolution_through_daemon() {
         body.to_string().contains("bitcoin:"),
         "resolution must carry a BIP-21 URI: {body}"
     );
+}
+
+/// Exercise live HTTPS ownership and LNURL against an explicitly configured testnet daemon.
+#[tokio::test]
+#[ignore = "needs a configured loopback daemon and a live testnet Lightning Address"]
+async fn live_testnet_lightning_handoffs_through_daemon() {
+    use satspath_core::PaymentMethod;
+    use satspath_router::{handoff::validate_payload, QuoteResponse};
+
+    let env = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("set {name}"));
+    let base = reqwest::Url::parse(&env("SATSPATH_LIGHTNING_SMOKE_URL")).unwrap();
+    assert!(matches!(base.scheme(), "http" | "https"));
+    assert!(matches!(base.host_str(), Some("127.0.0.1" | "[::1]")));
+    assert!(base.username().is_empty() && base.password().is_none());
+    assert!(base.path() == "/" && base.query().is_none() && base.fragment().is_none());
+    let alias = env("SATSPATH_LIGHTNING_SMOKE_ALIAS");
+    let address = env("SATSPATH_LIGHTNING_SMOKE_ADDRESS");
+    let key = env("SATSPATH_LIGHTNING_SMOKE_RECEIVER_KEY");
+    satspath_core::validation::validate_compressed_pubkey(&key).expect("compressed receiver key");
+    let amount: u64 = env("SATSPATH_LIGHTNING_SMOKE_AMOUNT_SATS").parse().unwrap();
+    assert!(
+        (1..100_000).contains(&amount),
+        "use an amount below 100,000 sats"
+    );
+    let token = env("SATSPATH_LIGHTNING_SMOKE_TOKEN");
+
+    let http = Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(45))
+        .build()
+        .unwrap();
+    let status: Value = http
+        .get(base.join("v1/status").unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(matches!(
+        status["network"].as_str(),
+        Some("testnet" | "devnet")
+    ));
+
+    let request = json!({ "recipient": alias, "amount_sats": amount });
+    let post = |route| {
+        http.post(base.join(route).unwrap())
+            .bearer_auth(&token)
+            .json(&request)
+    };
+    let check_quote = |value: Value| {
+        let Ok(QuoteResponse::Ok {
+            recipient,
+            selected_method,
+            qr,
+            ..
+        }) = serde_json::from_value(value)
+        else {
+            panic!("live Lightning quote did not return a payable route");
+        };
+        assert_eq!(recipient.alias, alias);
+        assert!(recipient.profile_signature_verified);
+        assert!(matches!(&selected_method, PaymentMethod::Lightning {
+            lightning_address: Some(actual_address), receiver_pubkey: Some(actual_key), ..
+        } if actual_address == &address && actual_key == &key));
+        validate_payload(&selected_method, &qr, "testnet", Some(amount))
+            .expect("invoice binds testnet, amount and expected receiver key");
+        (selected_method, qr)
+    };
+
+    let quote = post("v1/quote")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let (method, _) = check_quote(quote);
+    let pay = post("v1/pay")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(pay["status"], "wallet_handoff");
+    let (_, pay_qr) = check_quote(pay["quote"].clone());
+    assert_eq!(pay["payment_payload"], pay_qr);
+    assert_eq!(pay["handoff"]["daemon_executes_payment"], false);
+    assert_eq!(pay["safety"]["moves_funds"], false);
+
+    let send = post("v1/send")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(send["status"], "ok");
+    assert_eq!(send["mode"], "preview_only");
+    assert_eq!(send["safety"]["moves_funds"], false);
+    assert_eq!(send["amount_sats"], amount);
+    validate_payload(
+        &method,
+        send["payload"].as_str().unwrap(),
+        "testnet",
+        Some(amount),
+    )
+    .expect("send invoice binds testnet, amount and expected receiver key");
 }
 
 // ─── acceptance_: executable specs for unfinished rails ─────────────────────

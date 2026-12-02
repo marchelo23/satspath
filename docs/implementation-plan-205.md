@@ -64,3 +64,27 @@ Additional release verification: `cargo test --workspace`,
 `.agents/skills/satspath-crypto-audit/scripts/audit_crypto.sh`.
 
 This PR delivers D1 and Lightning proof attachment. D2–D4 still require full cross-interface evidence and a live test-network endpoint.
+
+## Live testnet smoke
+
+Use a loopback daemon on `testnet` or `devnet` with a registered alias, a
+Lightning Address served by a testnet node, and the receiver's public key.
+Publish and attach the [receiver-bound HTTPS proof](API_REFERENCE.md#payment-method-ownership-attachment)
+before running the smoke test. The test requests three invoices through
+`/v1/quote`, `/v1/pay` and `/v1/send`. It checks the exact receiver, amount,
+invoice expiry and testnet currency, and verifies the public handoff status.
+
+Set these environment variables before invoking the test.
+
+| Variable | Value |
+| --- | --- |
+| `SATSPATH_LIGHTNING_SMOKE_URL` | Loopback daemon origin, such as `http://127.0.0.1:9737` |
+| `SATSPATH_LIGHTNING_SMOKE_ALIAS` | Registered SatsPath alias |
+| `SATSPATH_LIGHTNING_SMOKE_ADDRESS` | Exact LNURL Lightning Address from the signed profile |
+| `SATSPATH_LIGHTNING_SMOKE_RECEIVER_KEY` | Expected compressed testnet receiver key in lowercase hex |
+| `SATSPATH_LIGHTNING_SMOKE_AMOUNT_SATS` | A supported whole-satoshi amount below 100,000 |
+| `SATSPATH_LIGHTNING_SMOKE_TOKEN` | Local daemon Bearer token |
+
+```sh
+cargo test -p satspathd --test e2e_daemon_flow live_testnet_lightning_handoffs_through_daemon -- --ignored
+```
