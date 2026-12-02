@@ -3,9 +3,12 @@
 /// Example proxy base URL. Deployments may use a different origin.
 pub const DEFAULT_BOLT12_PROXY: &str = "https://satspath-bolt12-proxy.workers.dev";
 
+use satspath_core::bolt12::{
+    parse_bolt12_invoice, parse_bolt12_offer, validate_bolt12_invoice_against_offer_at, Bolt12Offer,
+};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Request, RequestInit, RequestMode, Response};
+use web_sys::{Request, RequestInit, RequestMode, RequestRedirect, Response};
 
 pub fn build_bolt12_proxy_url(
     offer: &str,
@@ -74,18 +77,23 @@ fn is_bolt12_data(data: &str) -> bool {
             .all(|byte| b"023456789acdefghjklmnpqrstuvwxyz".contains(&byte))
 }
 
-/// Fetch the encoded BOLT12 invoice envelope from the configured proxy.
-/// The browser transport checks its encoding. Payable routing requires independent invoice validation.
+/// Fetch and verify a signed BOLT12 invoice for an offer and amount through the configured proxy.
 pub async fn fetch_bolt12_invoice(
     offer: &str,
     amount_sats: u64,
     proxy_url: &str,
 ) -> Result<String, String> {
     let url = build_bolt12_proxy_url(offer, amount_sats, proxy_url)?;
+    let offer = parse_bolt12_offer(offer).map_err(|error| error.to_string())?;
+    let amount_msats = amount_sats * 1000;
+    if offer.is_expired(browser_time()) || !offer.is_amount_valid(amount_msats) {
+        return Err("BOLT12 offer expired or does not accept this amount".into());
+    }
 
-    let mut opts = RequestInit::new();
-    opts.method("GET");
-    opts.mode(RequestMode::Cors);
+    let opts = RequestInit::new();
+    opts.set_method("GET");
+    opts.set_mode(RequestMode::Cors);
+    opts.set_redirect(RequestRedirect::Error);
 
     let request = Request::new_with_str_and_init(&url, &opts)
         .map_err(|e| format!("BOLT12 proxy request failed: {:?}", e))?;
@@ -111,11 +119,29 @@ pub async fn fetch_bolt12_invoice(
     let inv_data: serde_json::Value = serde_wasm_bindgen::from_value(json_value)
         .map_err(|e| format!("Deserialize failed: {:?}", e))?;
 
-    inv_data["invoice"]
+    let invoice = inv_data["invoice"]
         .as_str()
-        .filter(|invoice| is_bolt12_string(invoice, &["lni1", "lnit1", "lnib1", "lnis1"]))
-        .map(str::to_owned)
-        .ok_or_else(|| "proxy did not return an encoded BOLT12 invoice".to_string())
+        .ok_or("proxy did not return an encoded BOLT12 invoice")?;
+    validate_proxy_invoice(invoice, &offer, amount_msats, browser_time())
+}
+
+fn browser_time() -> u64 {
+    (js_sys::Date::now() / 1000.0) as u64
+}
+
+fn validate_proxy_invoice(
+    invoice: &str,
+    offer: &Bolt12Offer,
+    amount_msats: u64,
+    now: u64,
+) -> Result<String, String> {
+    if invoice.len() > 50 * 1024 {
+        return Err("BOLT12 invoice exceeds 50 KiB".into());
+    }
+    let parsed = parse_bolt12_invoice(invoice).map_err(|error| error.to_string())?;
+    validate_bolt12_invoice_against_offer_at(&parsed, offer, amount_msats, now)
+        .map_err(|error| error.to_string())?;
+    Ok(parsed.invoice)
 }
 
 #[cfg(test)]
@@ -152,6 +178,25 @@ mod tests {
         assert!(build_bolt12_proxy_url(offer, u64::MAX, proxy).is_err());
         assert!(build_bolt12_proxy_url(offer, 1, "http://proxy.example.com").is_err());
         assert!(build_bolt12_proxy_url("lno1qqqq&amount_msats=5", 1, proxy).is_err());
-        assert!(!is_bolt12_string("lnbc1dummy_invoice", &["lni1"]));
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn proxy_result_requires_a_valid_signed_invoice() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../satspath-core/tests/fixtures/bolt12-cln-regtest.json"
+        ))
+        .unwrap();
+        let offer = parse_bolt12_offer(fixture["offer"].as_str().unwrap()).unwrap();
+        let invoice = fixture["invoice"].as_str().unwrap();
+        let amount = fixture["amount_msats"].as_u64().unwrap();
+        let timestamp = parse_bolt12_invoice(invoice).unwrap().created_at;
+
+        assert_eq!(
+            validate_proxy_invoice(invoice, &offer, amount, timestamp).unwrap(),
+            invoice
+        );
+        assert!(validate_proxy_invoice(invoice, &offer, amount + 1, timestamp).is_err());
+        assert!(validate_proxy_invoice("lnbc1dummy_invoice", &offer, amount, timestamp).is_err());
     }
 }

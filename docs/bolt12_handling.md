@@ -49,9 +49,9 @@ store `CLN_FETCHINVOICE_RUNE` as a Worker secret. Restrict the rune to the
 `fetchinvoice` RPC. The worker sends the offer and exact millisatoshi amount to
 `POST /v1/fetchinvoice`. See the [Core Lightning RPC reference](https://docs.corelightning.org/reference/fetchinvoice).
 
-The worker and the WASM helper check the invoice encoding. The native HTTP
-helper validates the signed invoices it can parse against the offer, amount,
-network and expiry. The Merkle signature verifier is tested against the
+The worker checks the invoice encoding. The native and browser SDK helpers
+share a validator that checks the signature, offer, amount, network, and
+expiry. The Merkle signature verifier is tested against the
 [official BOLT 12 signature vector](https://github.com/lightning/bolts/blob/master/bolt12/signature-test.json).
 The native parser accepts the standard invoice layout and the existing
 experimental format. With a standard invoice, it verifies that the signed
@@ -68,7 +68,8 @@ receiver's amountless offer over an open local channel, and the native SDK
 validated the returned invoice. The signed offer and invoice are checked into
 the [regtest fixture](../crates/satspath-core/tests/fixtures/bolt12-cln-regtest.json).
 Run `cargo test -p satspath-core validates_core_lightning_regtest_invoice_from_the_proxy`
-to verify the fixture. Independent WASM invoice validation remains gated.
+to verify the fixture. The WASM suite also checks this fixture and rejects a
+mismatched amount. Payable browser quotes remain gated.
 
 ## Remaining verification
 

@@ -27,4 +27,4 @@ jobs:
       - run: cargo install wasm-pack --version 0.15.1 --locked
       - run: cargo test -p satspath-conformance
       - run: cargo test -p satspath-wasm
-      - run: wasm-pack test --node crates/satspath-wasm --test integration
+      - run: wasm-pack test --node crates/satspath-wasm --lib --test integration

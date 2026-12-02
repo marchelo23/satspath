@@ -1882,7 +1882,8 @@ pub fn validate_bolt12_invoice_against_offer(
     validate_bolt12_invoice_against_offer_at(invoice, offer, expected_amount_msats, now)
 }
 
-fn validate_bolt12_invoice_against_offer_at(
+/// Validate an invoice and its offer against a timestamp supplied by the host.
+pub fn validate_bolt12_invoice_against_offer_at(
     invoice: &Bolt12Invoice,
     offer: &Bolt12Offer,
     expected_amount_msats: u64,
@@ -1892,6 +1893,9 @@ fn validate_bolt12_invoice_against_offer_at(
     let parsed = parse_bolt12_invoice(&invoice.invoice)?;
     validate_bolt12_invoice_at(&parsed, expected_amount_msats, now)?;
     let parsed_offer = parse_bolt12_offer(&offer.offer)?;
+    if parsed_offer.is_expired(now) || offer.is_expired(now) {
+        anyhow::bail!("offer has expired");
+    }
     if !parsed_offer.is_amount_valid(expected_amount_msats) {
         anyhow::bail!("invoice violates encoded offer amount");
     }
