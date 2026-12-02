@@ -1,0 +1,17 @@
+{
+  "name": "satspath-wasm-vite-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "@satspath/wasm": "file:../../pkg/release",
+    "react": "19.2.0",
+    "react-dom": "19.2.0"
+  },
+  "devDependencies": {
+    "vite": "7.3.1"
+  }
+}

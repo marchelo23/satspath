@@ -2,7 +2,7 @@ name: WASM SDK
 
 on:
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, "feat/issue-*-*"]
   push:
     branches: [main]
 
@@ -25,11 +25,14 @@ jobs:
         with:
           node-version: '24'
       - run: cargo install wasm-pack --version 0.15.1 --locked
+      - run: npm install -g binaryen@130.0.0
       - run: cargo test -p satspath-conformance
       - run: cargo test -p satspath-wasm
       - run: wasm-pack test --node crates/satspath-wasm --test integration
       - run: wasm-pack test --node crates/satspath-wasm --lib
       - run: cargo test -p satspath-core --test dnssec_integration shared_bip353_proof
-      - run: wasm-pack build crates/satspath-wasm --target web --release --out-dir ../../pkg/satspath-wasm
-      - run: node crates/satspath-wasm/tests/typecheck-quickstart.mjs pkg/satspath-wasm
-      - run: node crates/satspath-wasm/tests/browser-smoke.mjs pkg/satspath-wasm
+      - run: node crates/satspath-wasm/scripts/build-package.mjs pkg/release
+      - run: node crates/satspath-wasm/tests/typecheck-quickstart.mjs pkg/release
+      - run: node crates/satspath-wasm/tests/browser-smoke.mjs pkg/release
+      - run: npm ci --prefix examples/wasm-vite
+      - run: npm run build --prefix examples/wasm-vite

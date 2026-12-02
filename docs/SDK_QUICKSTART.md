@@ -20,8 +20,10 @@ Serve the generated JS and `.wasm` files through your application bundler or an
 HTTP server; do not load them from `file://`. Examples below assume the app serves
 the generated module at `/satspath-wasm/satspath_wasm.js`.
 
+You can build and install the `@satspath/wasm` tarball before it is published.
+See the [package build and release checklist](../crates/satspath-wasm/README.md)
+and the [Vite and React example](../examples/wasm-vite/README.md).
 Registry publication is tracked in [#189](https://github.com/satspath/satspath/issues/189).
-Do not assume `@satspath/wasm` is available from npm based on this checkout.
 There are no source packages here for the previously documented
 `@satspath/resolvers` or `@satspath/router` installs.
 

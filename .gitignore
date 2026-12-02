@@ -13,3 +13,7 @@ wallet/public/satspath-wasm-pkg/
 
 # Wallet dist
 wallet/dist/
+
+# Generated WASM SDK packages
+/pkg/
+/examples/wasm-vite/dist/
