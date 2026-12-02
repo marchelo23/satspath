@@ -153,6 +153,7 @@ pub struct Invite {
     pub warning: String,
     pub sender_signature: Option<String>,
     pub sender_pubkey: Option<String>,
+    pub invite_id: Option<String>,
 }
 
 // ===== Router constants (mirroring Rust satspath-router) =====

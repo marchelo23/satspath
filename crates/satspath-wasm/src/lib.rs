@@ -23,6 +23,7 @@ static ALLOC: wee_alloc::WeeAlloc = wee_alloc::WeeAlloc::INIT;
 pub mod bip353;
 #[cfg(feature = "bolt12")]
 pub mod bolt12;
+mod browser_fetch;
 mod crypto;
 pub mod handoff;
 mod helpers;

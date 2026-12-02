@@ -25,16 +25,16 @@ Do not assume `@satspath/wasm` is available from npm based on this checkout.
 There are no source packages here for the previously documented
 `@satspath/resolvers` or `@satspath/router` installs.
 
-**Current limitations:** WASM shares profile types, signature verification, and
-method validation with native core. The browser has its own transports and routing policy. `LocalRegistry.add_profile` returns an error, Nostr
-relay querying is unimplemented, and the resolver chain has JSON serialization
-gaps. Browser BIP-353 discovery is exposed separately through
-[`Bip353Resolver`](bip353_dns_resolution.md#browser-wasm).
-High-level `quote` is an experimental preview that can reject before returning
-a quote; it is not a production-ready resolve→pay integration.
-See [resolver source](../crates/satspath-wasm/src/resolver.rs) and
-[#187](https://github.com/satspath/satspath/issues/187)/
-[#188](https://github.com/satspath/satspath/issues/188).
+Browser WASM shares profile types, signature verification, and method validation
+with native core. It supports signed profiles from a browser-local registry and
+the native-style HTTPS well-known path. Registry handles from one
+`ChainResolver` share in-memory state, while fresh instances start empty. Add
+a signed profile with `chain.local_registry.add_profile(profileJson)` and quote
+it with `await chain.quote(alias, amountSats)`.
+
+Nostr relay discovery, persistent continuity, and transparency evidence are
+available through native SatsPath. Browser BIP-353 discovery is exposed
+separately through [`Bip353Resolver`](bip353_dns_resolution.md#browser-wasm).
 
 ### Native Rust
 
@@ -127,8 +127,10 @@ export async function resolveAndQuote(recipientAlias: string, amountSats: number
 
 `not_registered` is part of the shared response type, but resolution failures can
 reject the promise instead of returning that status. An invite is not escrow or
-a production claim service. Wrapper tests inject mock responses; they do not
-prove that browser resolution currently completes successfully.
+a production claim service. The browser smoke test loads the generated WASM in Chromium, verifies a signed
+profile, and checks the one-satoshi quote through both local and fixture HTTPS
+resolution. Run it with
+`node crates/satspath-wasm/tests/browser-smoke.mjs pkg/satspath-wasm` after building.
 
 ## 4. Native wallet approval and dispatch
 

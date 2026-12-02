@@ -14,8 +14,8 @@ use serde::Serialize;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    AbortSignal, Headers, ReadableStreamDefaultReader, Request, RequestCredentials, RequestInit,
-    RequestMode, RequestRedirect, Response,
+    AbortSignal, Headers, Request, RequestCredentials, RequestInit, RequestMode, RequestRedirect,
+    Response,
 };
 
 const PROVIDERS: [&str; 2] = [
@@ -216,26 +216,9 @@ async fn fetch_packet(
     {
         return Err(Bip353Error::DnssecBogus);
     }
-    let stream = response.body().ok_or(Bip353Error::DnsUnavailable)?;
-    let reader: ReadableStreamDefaultReader = stream.get_reader().unchecked_into();
-    let mut bytes = Vec::new();
-    loop {
-        let chunk = JsFuture::from(reader.read())
-            .await
-            .map_err(|_| Bip353Error::DnsUnavailable)?;
-        let done = Reflect::get(&chunk, &"done".into()).map_err(|_| Bip353Error::DnsUnavailable)?;
-        if done.as_bool() == Some(true) {
-            return Ok(bytes);
-        }
-        let value =
-            Reflect::get(&chunk, &"value".into()).map_err(|_| Bip353Error::DnsUnavailable)?;
-        let value: Uint8Array = value.dyn_into().map_err(|_| Bip353Error::DnssecBogus)?;
-        if bytes.len() + value.length() as usize > MAX_PACKET_BYTES {
-            let _ = reader.cancel();
-            return Err(Bip353Error::DnssecBogus);
-        }
-        bytes.extend(value.to_vec());
-    }
+    crate::browser_fetch::read_limited(&response, MAX_PACKET_BYTES)
+        .await
+        .map_err(|_| Bip353Error::DnsUnavailable)
 }
 
 #[cfg(test)]

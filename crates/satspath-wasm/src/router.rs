@@ -310,22 +310,21 @@ pub fn build_qr_payload(method: &PaymentMethod, amount_sats: u64) -> Result<Stri
 /// Returns an error if resolution, profile JSON parsing or serialization, route
 /// selection, or QR payload construction fails.
 pub async fn quote(recipient: &str, amount_sats: u64) -> Result<QuoteResponse, String> {
+    quote_with_resolver(&ChainResolver::new(), recipient, amount_sats).await
+}
+
+async fn quote_with_resolver(
+    resolver: &ChainResolver,
+    recipient: &str,
+    amount_sats: u64,
+) -> Result<QuoteResponse, String> {
     if amount_sats == 0 || amount_sats > 21_000_000 * 100_000_000 {
         return Ok(QuoteResponse::NoRoute {
             reason: "amount must be positive and within the Bitcoin supply".into(),
         });
     }
-    // 1. Resolve
-    let chain_resolver = ChainResolver::new();
-    let signed_json = chain_resolver.resolve_alias(recipient).await?;
-
-    // Parse the JSON string to get the profile
-    let mut signed: SignedPaymentProfile =
-        serde_json::from_str(&signed_json).map_err(|e| e.to_string())?;
-
-    // 2. Verify signature
-    let profile_json = serde_json::to_string(&signed.profile).map_err(|e| e.to_string())?;
-    if !crate::verify_signed_profile(&profile_json) {
+    let mut signed = resolver.resolve_profile(recipient).await?;
+    if !satspath_core::verify_signed_profile(&signed).unwrap_or(false) {
         let recipient_info = build_recipient_info(&signed.profile, false);
         return Ok(QuoteResponse::InvalidSignature {
             recipient: recipient_info,
@@ -334,13 +333,15 @@ pub async fn quote(recipient: &str, amount_sats: u64) -> Result<QuoteResponse, S
 
     let recipient_info = build_recipient_info(&signed.profile, true);
 
-    // 3. Check expiry
-    if let Some(expires) = signed.profile.expires_at {
-        if expires * 1000 < js_sys::Date::now() as i64 {
-            return Ok(QuoteResponse::NoRoute {
-                reason: "Profile expired.".to_string(),
-            });
-        }
+    if signed.profile.revoked
+        || satspath_core::crypto::is_profile_expired_at(
+            &signed.profile,
+            crate::handoff::current_time(),
+        )
+    {
+        return Ok(QuoteResponse::NoRoute {
+            reason: "Profile expired or revoked.".into(),
+        });
     }
 
     // 4. Filter to methods that can produce a validated payable QR before routing.
@@ -365,7 +366,7 @@ pub async fn quote(recipient: &str, amount_sats: u64) -> Result<QuoteResponse, S
     // 5. Route selection
     let route_req = RouteRequest {
         alias: recipient.to_string(),
-        amount_sats: amount_sats,
+        amount_sats,
         signed_profile: signed.clone(),
         urgency: PaymentUrgency::Normal,
         max_fee_sats: None,
@@ -568,14 +569,30 @@ fn checked_amount_sats(amount_sats: f64) -> Result<u64, String> {
     Ok(amount_sats as u64)
 }
 
+#[wasm_bindgen(typescript_custom_section)]
+const SDK_TYPES: &str = include_str!("types.d.ts");
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(typescript_type = "QuoteResponse")]
+    pub type JsQuoteResponse;
+}
+
 #[wasm_bindgen(js_name = quote)]
-pub async fn quote_js(recipient: &str, amount_sats: f64) -> Result<JsValue, JsValue> {
-    let amount_sats = checked_amount_sats(amount_sats).map_err(|e| JsValue::from_str(&e))?;
-    match quote(recipient, amount_sats).await {
-        Ok(resp) => {
-            Ok(serde_wasm_bindgen::to_value(&resp)
-                .map_err(|e| JsValue::from_str(&e.to_string()))?)
-        }
-        Err(e) => Err(JsValue::from_str(&e)),
-    }
+pub async fn quote_js(recipient: &str, amount_sats: f64) -> Result<JsQuoteResponse, JsValue> {
+    quote_js_with_resolver(&ChainResolver::new(), recipient, amount_sats).await
+}
+
+pub(crate) async fn quote_js_with_resolver(
+    resolver: &ChainResolver,
+    recipient: &str,
+    amount_sats: f64,
+) -> Result<JsQuoteResponse, JsValue> {
+    let amount_sats = checked_amount_sats(amount_sats).map_err(|err| JsValue::from_str(&err))?;
+    let response = quote_with_resolver(resolver, recipient, amount_sats)
+        .await
+        .map_err(|err| JsValue::from_str(&err))?;
+    serde_wasm_bindgen::to_value(&response)
+        .map(JsValue::unchecked_into)
+        .map_err(|err| JsValue::from_str(&err.to_string()))
 }

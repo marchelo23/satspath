@@ -1,130 +1,147 @@
-//! WASM signed-profile resolver chain — local → HTTPS well-known → Nostr NIP-05.
+//! Browser resolution of signed profiles from an in-memory registry or HTTPS.
 
 use crate::types::SignedPaymentProfile;
-use serde::Deserialize;
-use std::future::Future;
+use satspath_core::{canonical_identifier, crypto, validation, verify_key_rotation};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{window, Request, RequestInit, RequestMode, Response};
+use web_sys::{
+    window, AbortSignal, Request, RequestCredentials, RequestInit, RequestMode, RequestRedirect,
+    Response,
+};
 
-// ===== Types =====
+const MAX_PROFILE_BYTES: usize = 50 * 1024;
 
-#[derive(Deserialize)]
-struct Nip05Response {
-    names: std::collections::HashMap<String, String>,
-    relays: Option<std::collections::HashMap<String, Vec<String>>>,
-}
-
-#[derive(Deserialize)]
-struct NostrEvent {
-    pubkey: String,
-    content: String,
-}
-
-#[derive(Deserialize)]
-struct ProfileEventContent {
-    profile: SignedPaymentProfile,
-}
-
-// ===== Trait for profile resolvers =====
-
-pub trait ProfileResolver {
-    fn resolve_alias(
-        &self,
-        alias: &str,
-    ) -> impl Future<Output = Result<SignedPaymentProfile, String>> + Send;
-}
-
-/// Chain resolver that tries resolvers in order
+#[derive(Default)]
 #[wasm_bindgen]
 pub struct ChainResolver {
     local_registry: LocalRegistry,
-    https_resolver: HttpsWellKnownResolver,
-    nostr_resolver: NostrNip05Resolver,
 }
 
 #[wasm_bindgen]
 impl ChainResolver {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Self {
-        Self {
-            local_registry: LocalRegistry::new(),
-            https_resolver: HttpsWellKnownResolver,
-            nostr_resolver: NostrNip05Resolver::new(),
-        }
+        Self::default()
     }
 
-    /// Resolve an alias to a signed payment profile (returns JSON string)
+    /// Resolve an alias and return a signed-profile JSON string.
     pub async fn resolve_alias(&self, alias: &str) -> Result<String, String> {
-        if alias.trim_start().starts_with('₿') {
-            return Err("BIP-353 discovers payment instructions through Bip353Resolver".into());
+        let profile = self.resolve_profile(alias).await?;
+        if !crypto::verify_signed_profile(&profile).unwrap_or(false) {
+            return Err("invalid profile signature".into());
         }
-
-        // 1. Local registry
-        if let Ok(profile) = self.local_registry.resolve_alias(alias).await {
-            return serde_json::to_string(&profile).map_err(|e| e.to_string());
-        }
-
-        // 2. HTTPS Well-known
-        if let Ok(profile) = self.https_resolver.resolve_alias_async(alias).await {
-            return serde_json::to_string(&profile).map_err(|e| e.to_string());
-        }
-
-        // 3. Nostr NIP-05
-        if let Ok(profile) = self.nostr_resolver.resolve_alias_async(alias).await {
-            return serde_json::to_string(&profile).map_err(|e| e.to_string());
-        }
-
-        Err(format!("No resolver found profile for {}", alias))
+        serde_json::to_string(&profile).map_err(|err| err.to_string())
     }
 
     #[wasm_bindgen(getter)]
     pub fn local_registry(&self) -> LocalRegistry {
         self.local_registry.clone()
     }
+
+    /// Preview a payment using this resolver's local registry and HTTPS fallback.
+    pub async fn quote(
+        &self,
+        alias: &str,
+        amount_sats: f64,
+    ) -> Result<crate::router::JsQuoteResponse, JsValue> {
+        crate::router::quote_js_with_resolver(self, alias, amount_sats).await
+    }
 }
 
-/// Local in-memory registry
+impl ChainResolver {
+    pub(crate) async fn resolve_profile(
+        &self,
+        alias: &str,
+    ) -> Result<SignedPaymentProfile, String> {
+        if alias.trim_start().starts_with('₿') {
+            return Err("BIP-353 discovers payment instructions through Bip353Resolver".into());
+        }
+        if let Some(profile) = self.local_registry.profile(alias) {
+            return Ok(profile);
+        }
+        HttpsWellKnownResolver.fetch_profile(alias).await
+    }
+}
+
+/// An in-memory registry. Handles returned by one chain share its entries.
+#[derive(Clone, Default)]
 #[wasm_bindgen]
-#[derive(Clone)]
 pub struct LocalRegistry {
-    profiles: Vec<SignedPaymentProfile>,
+    profiles: Rc<RefCell<BTreeMap<String, SignedPaymentProfile>>>,
 }
 
 #[wasm_bindgen]
 impl LocalRegistry {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Self {
-        Self {
-            profiles: Vec::new(),
-        }
+        Self::default()
     }
 
     pub async fn resolve_alias(&self, alias: &str) -> Result<String, String> {
-        let profiles = self.profiles.clone();
-        let profile = profiles
-            .iter()
-            .find(|p| p.profile.alias.to_lowercase() == alias.to_lowercase())
-            .cloned()
-            .ok_or_else(|| format!("not_found: {}", alias))?;
-        serde_json::to_string(&profile).map_err(|e| e.to_string())
+        let profile = self
+            .profile(alias)
+            .ok_or_else(|| format!("not_found: {alias}"))?;
+        serde_json::to_string(&profile).map_err(|err| err.to_string())
     }
 
-    pub fn add_profile(&mut self, profile_json: String) -> Result<(), String> {
-        let profile: SignedPaymentProfile =
-            serde_json::from_str(&profile_json).map_err(|e| e.to_string())?;
-        Err("Use JavaScript to manage profiles".to_string())
+    pub fn add_profile(&self, profile_json: &str) -> Result<(), String> {
+        let signed = decode_profile(profile_json.as_bytes())?;
+        if !crypto::verify_signed_profile(&signed).unwrap_or(false) {
+            return Err("invalid profile signature".into());
+        }
+        let alias = canonical_identifier(&signed.profile.alias);
+        validation::validate_lightning_address(&alias).map_err(|err| err.to_string())?;
+        let mut profiles = self.profiles.borrow_mut();
+        if let Some(previous) = profiles.get(&alias) {
+            if crypto::signed_profile_hash(previous).map_err(|err| err.to_string())?
+                == crypto::signed_profile_hash(&signed).map_err(|err| err.to_string())?
+            {
+                return Ok(());
+            }
+            let next = &signed.profile;
+            let current = &previous.profile;
+            if current.revoked {
+                return Err("a revoked local profile cannot be replaced".into());
+            }
+            let newer = match (current.sequence, next.sequence) {
+                (Some(a), Some(b)) => b > a,
+                (Some(_), None) => false,
+                (None, Some(_)) => true,
+                (None, None) => next.updated_at > current.updated_at,
+            };
+            if !newer {
+                return Err("local profile update must advance its sequence or timestamp".into());
+            }
+            if next.identity_pubkey != current.identity_pubkey
+                && !verify_key_rotation(previous, &signed).unwrap_or(false)
+            {
+                return Err("local profile update must preserve or rotate its identity".into());
+            }
+        }
+        profiles.insert(alias, signed);
+        Ok(())
     }
 
     pub fn list_profiles(&self) -> Vec<String> {
         self.profiles
-            .iter()
-            .filter_map(|p| serde_json::to_string(p).ok())
+            .borrow()
+            .values()
+            .filter_map(|profile| serde_json::to_string(profile).ok())
             .collect()
     }
 }
 
-/// HTTPS Well-known resolver (/.well-known/satspath/{alias}.json)
+impl LocalRegistry {
+    fn profile(&self, alias: &str) -> Option<SignedPaymentProfile> {
+        self.profiles
+            .borrow()
+            .get(&canonical_identifier(alias))
+            .cloned()
+    }
+}
+
+#[derive(Default)]
 #[wasm_bindgen]
 pub struct HttpsWellKnownResolver;
 
@@ -136,135 +153,75 @@ impl HttpsWellKnownResolver {
     }
 
     pub async fn resolve_alias_async(&self, alias: &str) -> Result<String, String> {
-        let (name, domain) = split_alias(alias)?;
-        let url = format!("https://{}/.well-known/satspath/{}.json", domain, name);
-
-        // SSRF protection
-        crate::ssrf::validate_url(&url)?;
-
-        let mut opts = RequestInit::new();
-        opts.set_method("GET");
-        opts.set_mode(RequestMode::Cors);
-
-        let request =
-            Request::new_with_str_and_init(&url, &opts).map_err(|e| format!("{:?}", e))?;
-        let window = window().ok_or("no window")?;
-        let resp_value = JsFuture::from(window.fetch_with_request(&request))
-            .await
-            .map_err(|e| format!("Fetch failed: {:?}", e))?;
-        let response: Response = resp_value.dyn_into().map_err(|_| "Invalid response")?;
-
-        if !response.ok() {
-            return Err("not_found".to_string());
+        let profile = self.fetch_profile(alias).await?;
+        if !crypto::verify_signed_profile(&profile).unwrap_or(false) {
+            return Err("invalid profile signature".into());
         }
-
-        let json = JsFuture::from(response.json().map_err(|e| format!("{:?}", e))?)
-            .await
-            .map_err(|e| format!("JSON parse failed: {:?}", e))?;
-
-        let data: SignedPaymentProfile = serde_wasm_bindgen::from_value(json)
-            .map_err(|e| format!("Deserialization failed: {:?}", e))?;
-
-        if data.profile.alias.to_lowercase() != alias.to_lowercase() {
-            return Err("Profile alias mismatch".to_string());
-        }
-
-        serde_json::to_string(&data).map_err(|e| e.to_string())
+        serde_json::to_string(&profile).map_err(|err| err.to_string())
     }
 }
 
-/// Nostr NIP-05 resolver
-#[wasm_bindgen]
-pub struct NostrNip05Resolver {
-    relay_urls: Vec<String>,
+impl HttpsWellKnownResolver {
+    async fn fetch_profile(&self, alias: &str) -> Result<SignedPaymentProfile, String> {
+        let alias = canonical_identifier(alias);
+        validation::validate_lightning_address(&alias).map_err(|err| err.to_string())?;
+        let (name, domain) = alias.split_once('@').ok_or("invalid alias")?;
+        let mut url = url::Url::parse(&format!("https://{domain}/.well-known/satspath/"))
+            .map_err(|err| err.to_string())?;
+        url.path_segments_mut()
+            .map_err(|_| "invalid profile endpoint")?
+            .pop_if_empty()
+            .push(name);
+        crate::ssrf::validate_url(url.as_str())?;
+
+        let options = RequestInit::new();
+        options.set_mode(RequestMode::Cors);
+        options.set_redirect(RequestRedirect::Error);
+        options.set_credentials(RequestCredentials::Omit);
+        options.set_signal(Some(&AbortSignal::timeout_with_u32(10_000)));
+        let request = Request::new_with_str_and_init(url.as_str(), &options)
+            .map_err(|_| "invalid profile request")?;
+        let window = window().ok_or("browser window required")?;
+        let response: Response = JsFuture::from(window.fetch_with_request(&request))
+            .await
+            .map_err(|_| "profile request failed")?
+            .dyn_into()
+            .map_err(|_| "invalid profile response")?;
+        if !response.ok() {
+            return Err(format!(
+                "profile endpoint returned HTTP {}",
+                response.status()
+            ));
+        }
+        let bytes = crate::browser_fetch::read_limited(&response, MAX_PROFILE_BYTES).await?;
+        let profile = decode_profile(&bytes)?;
+        if canonical_identifier(&profile.profile.alias) != alias {
+            return Err("profile alias mismatch".into());
+        }
+        Ok(profile)
+    }
 }
+
+fn decode_profile(bytes: &[u8]) -> Result<SignedPaymentProfile, String> {
+    if bytes.len() > MAX_PROFILE_BYTES {
+        return Err("signed profile exceeds size limit".into());
+    }
+    serde_json::from_slice(bytes).map_err(|err| err.to_string())
+}
+
+/// NIP-05 relay discovery is currently available through native core.
+#[derive(Default)]
+#[wasm_bindgen]
+pub struct NostrNip05Resolver;
 
 #[wasm_bindgen]
 impl NostrNip05Resolver {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Self {
-        Self {
-            relay_urls: vec![
-                "wss://relay.nostr.band".to_string(),
-                "wss://nostr-pub.wellorder.net".to_string(),
-            ],
-        }
+        Self
     }
 
-    pub async fn resolve_alias_async(&self, alias: &str) -> Result<String, String> {
-        let (name, domain) = split_alias(alias)?;
-
-        // 1. Fetch NIP-05
-        let nip05 = self.fetch_nip05(&name, &domain).await?;
-        let pubkey = nip05
-            .names
-            .get(&name.to_lowercase())
-            .ok_or_else(|| format!("NIP-05 not found: {}@{}", name, domain))?;
-
-        // 2. Query relays for kind 30078
-        let d_tag = format!("satspath-profile:{}", alias.to_lowercase());
-        let event = self.query_relays(pubkey, &d_tag).await?;
-
-        // 3. Verify event author matches NIP-05 pubkey
-        if event.pubkey.to_lowercase() != pubkey.to_lowercase() {
-            return Err("Event author mismatch".to_string());
-        }
-
-        // 4. Parse profile from event content
-        let profile_data: ProfileEventContent = serde_json::from_str(&event.content)
-            .map_err(|e| format!("Invalid profile JSON: {}", e))?;
-
-        serde_json::to_string(&profile_data.profile).map_err(|e| e.to_string())
+    pub async fn resolve_alias_async(&self, _alias: &str) -> Result<String, String> {
+        Err("Nostr relay resolution is not supported in browser WASM".into())
     }
-
-    async fn fetch_nip05(&self, name: &str, domain: &str) -> Result<Nip05Response, String> {
-        let url = format!("https://{}/.well-known/nostr.json?name={}", domain, name);
-
-        // SSRF protection
-        crate::ssrf::validate_url(&url)?;
-
-        let mut opts = RequestInit::new();
-        opts.set_method("GET");
-        opts.set_mode(RequestMode::Cors);
-
-        let request =
-            Request::new_with_str_and_init(&url, &opts).map_err(|e| format!("{:?}", e))?;
-        let window = window().ok_or("no window")?;
-        let resp_value = JsFuture::from(window.fetch_with_request(&request))
-            .await
-            .map_err(|e| format!("NIP-05 fetch failed: {:?}", e))?;
-        let response: Response = resp_value.dyn_into().map_err(|_| "Invalid response")?;
-
-        if !response.ok() {
-            return Err("NIP-05 not found".to_string());
-        }
-
-        let json = JsFuture::from(response.json().map_err(|e| format!("{:?}", e))?)
-            .await
-            .map_err(|e| format!("JSON parse failed: {:?}", e))?;
-
-        serde_wasm_bindgen::from_value(json)
-            .map_err(|e| format!("NIP-05 deserialization failed: {:?}", e))
-    }
-
-    async fn query_relays(&self, _pubkey: &str, _d_tag: &str) -> Result<NostrEvent, String> {
-        // Simplified - in production use WebSocket via web-sys
-        // For now return not found
-        Err("Nostr relay query not yet implemented".to_string())
-    }
-}
-
-/// Default resolver chain
-pub fn create_default_chain() -> ChainResolver {
-    ChainResolver::new()
-}
-
-// ===== Helpers =====
-
-fn split_alias(alias: &str) -> Result<(String, String), String> {
-    let parts: Vec<&str> = alias.split('@').collect();
-    if parts.len() != 2 {
-        return Err("Invalid alias format".to_string());
-    }
-    Ok((parts[0].to_string(), parts[1].to_string()))
 }
