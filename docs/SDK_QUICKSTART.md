@@ -27,7 +27,8 @@ There are no source packages here for the previously documented
 
 Browser WASM shares profile types, signature verification, and method validation
 with native core. It supports signed profiles from a browser-local registry and
-the native-style HTTPS well-known path. Registry handles from one
+the native-style HTTPS well-known path. For earlier browser publishers, an HTTP
+404 triggers a retry with the legacy `.json` suffix. Registry handles from one
 `ChainResolver` share in-memory state, while fresh instances start empty. Add
 a signed profile with `chain.local_registry.add_profile(profileJson)` and quote
 it with `await chain.quote(alias, amountSats)`.

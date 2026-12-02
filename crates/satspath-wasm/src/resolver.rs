@@ -28,10 +28,7 @@ impl ChainResolver {
     /// Resolve an alias and return a signed-profile JSON string.
     pub async fn resolve_alias(&self, alias: &str) -> Result<String, String> {
         let profile = self.resolve_profile(alias).await?;
-        if !crypto::verify_signed_profile(&profile).unwrap_or(false) {
-            return Err("invalid profile signature".into());
-        }
-        serde_json::to_string(&profile).map_err(|err| err.to_string())
+        public_signed_json(&profile)
     }
 
     #[wasm_bindgen(getter)]
@@ -82,7 +79,7 @@ impl LocalRegistry {
         let profile = self
             .profile(alias)
             .ok_or_else(|| format!("not_found: {alias}"))?;
-        serde_json::to_string(&profile).map_err(|err| err.to_string())
+        public_signed_json(&profile)
     }
 
     pub fn add_profile(&self, profile_json: &str) -> Result<(), String> {
@@ -154,10 +151,7 @@ impl HttpsWellKnownResolver {
 
     pub async fn resolve_alias_async(&self, alias: &str) -> Result<String, String> {
         let profile = self.fetch_profile(alias).await?;
-        if !crypto::verify_signed_profile(&profile).unwrap_or(false) {
-            return Err("invalid profile signature".into());
-        }
-        serde_json::to_string(&profile).map_err(|err| err.to_string())
+        public_signed_json(&profile)
     }
 }
 
@@ -172,21 +166,16 @@ impl HttpsWellKnownResolver {
             .map_err(|_| "invalid profile endpoint")?
             .pop_if_empty()
             .push(name);
-        crate::ssrf::validate_url(url.as_str())?;
-
-        let options = RequestInit::new();
-        options.set_mode(RequestMode::Cors);
-        options.set_redirect(RequestRedirect::Error);
-        options.set_credentials(RequestCredentials::Omit);
-        options.set_signal(Some(&AbortSignal::timeout_with_u32(10_000)));
-        let request = Request::new_with_str_and_init(url.as_str(), &options)
-            .map_err(|_| "invalid profile request")?;
-        let window = window().ok_or("browser window required")?;
-        let response: Response = JsFuture::from(window.fetch_with_request(&request))
-            .await
-            .map_err(|_| "profile request failed")?
-            .dyn_into()
-            .map_err(|_| "invalid profile response")?;
+        let mut response = fetch_profile_response(&url).await?;
+        if response.status() == 404 {
+            // Older browser publishers used a .json suffix. Only a definitive
+            // missing response may fall back to the previous path.
+            url.path_segments_mut()
+                .map_err(|_| "invalid profile endpoint")?
+                .pop()
+                .push(&format!("{name}.json"));
+            response = fetch_profile_response(&url).await?;
+        }
         if !response.ok() {
             return Err(format!(
                 "profile endpoint returned HTTP {}",
@@ -200,6 +189,36 @@ impl HttpsWellKnownResolver {
         }
         Ok(profile)
     }
+}
+
+async fn fetch_profile_response(url: &url::Url) -> Result<Response, String> {
+    crate::ssrf::validate_url(url.as_str())?;
+
+    let options = RequestInit::new();
+    options.set_mode(RequestMode::Cors);
+    options.set_redirect(RequestRedirect::Error);
+    options.set_credentials(RequestCredentials::Omit);
+    options.set_signal(Some(&AbortSignal::timeout_with_u32(10_000)));
+    let request = Request::new_with_str_and_init(url.as_str(), &options)
+        .map_err(|_| "invalid profile request")?;
+    let window = window().ok_or("browser window required")?;
+    JsFuture::from(window.fetch_with_request(&request))
+        .await
+        .map_err(|_| "profile request failed")?
+        .dyn_into()
+        .map_err(|_| "invalid profile response".into())
+}
+
+fn public_signed_json(profile: &SignedPaymentProfile) -> Result<String, String> {
+    if !crypto::verify_signed_profile(profile).unwrap_or(false) {
+        return Err("invalid profile signature".into());
+    }
+    if profile.profile.revoked
+        || crypto::is_profile_expired_at(&profile.profile, crate::handoff::current_time())
+    {
+        return Err("profile expired or revoked".into());
+    }
+    serde_json::to_string(profile).map_err(|err| err.to_string())
 }
 
 fn decode_profile(bytes: &[u8]) -> Result<SignedPaymentProfile, String> {

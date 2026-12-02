@@ -34,10 +34,15 @@ const html = `<!doctype html><meta charset="utf-8"><script type="module">
 
     let externalLookups = 0;
     let remote = signed;
+    let previousSuffix = false;
     window.fetch = async (input, options) => {
       const url = new URL(input instanceof Request ? input.url : input, location.href);
       if (url.origin === location.origin) return fetchLocal(input, options);
       if (url.href === "https://example.com/.well-known/satspath/alice") {
+        externalLookups++;
+        return previousSuffix ? new Response(null, {status: 404}) : Response.json(remote);
+      }
+      if (url.href === "https://example.com/.well-known/satspath/alice.json" && previousSuffix) {
         externalLookups++;
         return Response.json(remote);
       }
@@ -66,7 +71,12 @@ const html = `<!doctype html><meta charset="utf-8"><script type="module">
     remote = {...signed, profile: {...profile, sequence: 2}};
     check((await quote(alias, 1)).status === "invalid_signature",
       "modified profile should fail signature verification");
-    check(externalLookups === 2, "unexpected number of HTTPS lookups");
+    check(externalLookups === 2, "invalid signatures must not try another endpoint");
+
+    remote = signed;
+    previousSuffix = true;
+    check((await quote(alias, 1)).status === "ok" && externalLookups === 4,
+      "legacy .json endpoint should only be used after HTTP 404");
 
     await fetchLocal("/result", {method: "POST", body: "ok"});
   } catch (error) {
