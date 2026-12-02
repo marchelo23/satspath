@@ -60,6 +60,24 @@ test('forwards exact millisatoshis with the restricted rune and returns the BOLT
   assert.deepEqual(await response.json(), { invoice: 'lni1qqqq' });
 });
 
+test('normalizes uppercase and continued offers and rejects mixed case', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async (_target, request) => {
+    assert.equal(JSON.parse(request.body).offer, offer);
+    return Response.json({ invoice: 'lni1qqqq' });
+  });
+  const route = new URL(url);
+  route.searchParams.set('offer', ' LNO1QQ+\n QQ ');
+  assert.equal((await app.request(route.href, {}, bindings)).status, 200);
+
+  for (const invalid of ['lno1QQqq', 'lno1qq+ ', 'lno+1qqqq', 'lno1+qqqq', 'lno1qq++qq']) {
+    route.searchParams.set('offer', invalid);
+    const response = await app.request(route.href, {}, bindings);
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: 'invalid_offer' });
+  }
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
 test('rejects BOLT11 placeholders, malformed JSON and oversized node responses', async (t) => {
   const responses = [
     Response.json({ invoice: 'lnbc1dummy_invoice_resolved_from_bolt12_offer' }),

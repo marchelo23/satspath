@@ -9,7 +9,7 @@ type Env = {
 };
 
 const app = new Hono<Env>();
-const offerEncoding = /^lno(?:t|b|s)?1[023456789acdefghjklmnpqrstuvwxyz]+$/;
+const offerEncoding = /^lno(?:t|b|s)?1[023456789acdefghjklmnpqrstuvwxyz]+(?:\+[\t\n\v\f\r ]*[023456789acdefghjklmnpqrstuvwxyz]+)*$/;
 const invoiceEncoding = /^lni(?:t|b|s)?1[023456789acdefghjklmnpqrstuvwxyz]+$/;
 const maxMillisats = 2_100_000_000_000_000_000n;
 const maxResponseBytes = 50 * 1024;
@@ -63,7 +63,10 @@ async function readInvoice(response: Response): Promise<string> {
 }
 
 async function resolveInvoice(c: Context<Env>, offers: string[], millisats: bigint | null) {
-  if (offers.length !== 1 || offers[0].length > 4096 || !offerEncoding.test(offers[0])) {
+  const offer = offers[0]?.trim();
+  const lowerOffer = offer?.toLowerCase();
+  if (offers.length !== 1 || !offer || offers[0].length > 4096 || !lowerOffer
+    || (offer !== lowerOffer && offer !== offer.toUpperCase()) || !offerEncoding.test(lowerOffer)) {
     return c.json({ error: 'invalid_offer' }, 400);
   }
   if (millisats === null) return c.json({ error: 'invalid_amount' }, 400);
@@ -81,7 +84,7 @@ async function resolveInvoice(c: Context<Env>, offers: string[], millisats: bigi
       redirect: 'error',
       headers: { 'Content-Type': 'application/json', Rune: rune },
       body: JSON.stringify({
-        offer: offers[0],
+        offer: lowerOffer.replace(/\+[\t\n\v\f\r ]*/g, ''),
         amount_msat: `${millisats}msat`,
         timeout: 7,
       }),

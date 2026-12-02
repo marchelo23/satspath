@@ -16,9 +16,7 @@ pub fn build_bolt12_proxy_url(
     if !(1..=MAX_SATS).contains(&amount_sats) {
         return Err("invalid BOLT12 amount".into());
     }
-    if !is_bolt12_string(offer, &["lno1", "lnot1", "lnob1", "lnos1"]) {
-        return Err("invalid BOLT12 offer encoding".into());
-    }
+    let offer = normalize_offer(offer).ok_or("invalid BOLT12 offer encoding")?;
     crate::ssrf::validate_url(proxy_url)?;
     let mut url = url::Url::parse(proxy_url).map_err(|err| err.to_string())?;
     if !url.username().is_empty()
@@ -33,20 +31,47 @@ pub fn build_bolt12_proxy_url(
         .pop_if_empty()
         .push("invoice");
     url.query_pairs_mut()
-        .append_pair("offer", offer)
+        .append_pair("offer", &offer)
         .append_pair("amount_msats", &(amount_sats * 1000).to_string());
     Ok(url.into())
 }
 
+fn normalize_offer(input: &str) -> Option<String> {
+    if input.len() > 4096 {
+        return None;
+    }
+    let offer = input.trim();
+    let lower = offer.to_ascii_lowercase();
+    if offer != lower && offer != offer.to_ascii_uppercase() {
+        return None;
+    }
+    let mut segments = lower.split('+');
+    let first = segments.next()?;
+    if !is_bolt12_string(first, &["lno1", "lnot1", "lnob1", "lnos1"]) {
+        return None;
+    }
+    let mut normalized = first.to_owned();
+    for segment in segments {
+        let data = segment.trim_start_matches(|character: char| character.is_ascii_whitespace());
+        if !is_bolt12_data(data) {
+            return None;
+        }
+        normalized.push_str(data);
+    }
+    Some(normalized)
+}
+
 fn is_bolt12_string(value: &str, prefixes: &[&str]) -> bool {
-    prefixes.iter().any(|prefix| {
-        value.strip_prefix(prefix).is_some_and(|data| {
-            !data.is_empty()
-                && data
-                    .bytes()
-                    .all(|byte| b"023456789acdefghjklmnpqrstuvwxyz".contains(&byte))
-        })
-    })
+    prefixes
+        .iter()
+        .any(|prefix| value.strip_prefix(prefix).is_some_and(is_bolt12_data))
+}
+
+fn is_bolt12_data(data: &str) -> bool {
+    !data.is_empty()
+        && data
+            .bytes()
+            .all(|byte| b"023456789acdefghjklmnpqrstuvwxyz".contains(&byte))
 }
 
 /// Fetch the encoded BOLT12 invoice envelope from the configured proxy.
@@ -106,6 +131,20 @@ mod tests {
         let url = build_bolt12_proxy_url(offer, amount, proxy).unwrap();
         assert_eq!(url, "https://proxy.example.com/invoice?offer=lno1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq&amount_msats=500000");
     }
+    #[test]
+    fn normalizes_uppercase_and_continued_offers() {
+        assert_eq!(normalize_offer(" LNO1QQ+\n QQ "), Some("lno1qqqq".into()));
+        for invalid in [
+            "lno1QQqq",
+            "lno1qq+ ",
+            "lno+1qqqq",
+            "lno1+qqqq",
+            "lno1qq++qq",
+        ] {
+            assert_eq!(normalize_offer(invalid), None, "{invalid}");
+        }
+    }
+
     #[test]
     fn invalid_proxy_input_is_rejected_before_fetching() {
         let offer = "lno1qqqq";
