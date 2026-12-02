@@ -1513,19 +1513,11 @@ mod tests {
         let store = TransactionalTransparencyStore::open(dir.path()).unwrap();
         assert!(store.registration_wallet().unwrap().is_some());
 
-        let req = ProfileUpdateRequest {
-            alias: Some("alice@example.com".to_string()),
-            lightning_address: Some("alice@example.com".to_string()),
-            onchain_address: None,
-            onchain_pubkey: None,
-            silent_payment_address: None,
-            ark_address: None,
-            ark_server: None,
-            ark_pubkey: None,
-            ark_asp_pubkey: None,
-            remove_methods: vec![],
-            recovery_policy: None,
-        };
+        let req = serde_json::from_value(serde_json::json!({
+            "alias": "alice@example.com",
+            "lightning_address": "alice@example.com"
+        }))
+        .unwrap();
 
         let resp = update_profile(&state, req).unwrap();
         assert_eq!(resp.wallet.alias.as_deref(), Some("alice@example.com"));
@@ -1546,19 +1538,10 @@ mod tests {
         let store = TransactionalTransparencyStore::open(dir.path()).unwrap();
         assert!(store.registration_wallet().unwrap().is_some());
 
-        let req = ProfileUpdateRequest {
-            alias: None,
-            lightning_address: Some("alice@example.com".to_string()),
-            onchain_address: None,
-            onchain_pubkey: None,
-            silent_payment_address: None,
-            ark_address: None,
-            ark_server: None,
-            ark_pubkey: None,
-            ark_asp_pubkey: None,
-            remove_methods: vec![],
-            recovery_policy: None,
-        };
+        let req = serde_json::from_value(serde_json::json!({
+            "lightning_address": "alice@example.com"
+        }))
+        .unwrap();
 
         let resp = update_profile_methods(&state, req).unwrap();
         assert_eq!(resp.wallet.alias.as_deref(), Some("alice@example.com"));
