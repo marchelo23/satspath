@@ -41,6 +41,39 @@ fn network_from_hrp(hrp: &str) -> Result<BitcoinNetwork> {
     }
 }
 
+const SUPPORTED_CHAINS: [(bitcoin::blockdata::constants::ChainHash, BitcoinNetwork); 4] = {
+    use bitcoin::blockdata::constants::ChainHash;
+    [
+        (ChainHash::BITCOIN, BitcoinNetwork::Mainnet),
+        (ChainHash::TESTNET3, BitcoinNetwork::Testnet),
+        (ChainHash::REGTEST, BitcoinNetwork::Regtest),
+        (ChainHash::SIGNET, BitcoinNetwork::Signet),
+    ]
+};
+
+fn offer_wire_networks(hrp: &str, records: &[TlvRecord]) -> Result<Vec<BitcoinNetwork>> {
+    let hrp_network = network_from_hrp(hrp)?;
+    let Some(chains) = records.iter().find(|record| record.tag == TLV_OFFER_CHAINS) else {
+        return Ok(vec![hrp_network]);
+    };
+    let (hashes, remainder) = chains.value.as_chunks::<32>();
+    if hashes.is_empty() || !remainder.is_empty() {
+        anyhow::bail!("invalid offer chains");
+    }
+    let networks: Vec<_> = SUPPORTED_CHAINS
+        .iter()
+        .filter(|(hash, network)| {
+            (hrp == "lno" || *network == hrp_network)
+                && hashes.iter().any(|value| value == hash.as_bytes())
+        })
+        .map(|(_, network)| *network)
+        .collect();
+    if networks.is_empty() {
+        anyhow::bail!("invalid or mismatched offer chains");
+    }
+    Ok(networks)
+}
+
 fn request_hrp(network: BitcoinNetwork) -> &'static str {
     match network {
         BitcoinNetwork::Mainnet => "lnr",
@@ -1208,6 +1241,7 @@ pub fn parse_bolt12_offer(offer: &str) -> Result<Bolt12Offer> {
         anyhow::bail!("invalid BOLT12 offer HRP: {hrp}");
     }
     let records = decode_tlv_stream(&raw).context("invalid BOLT12 offer TLV stream")?;
+    let networks = offer_wire_networks(&hrp, &records)?;
 
     let mut description = None;
     let mut amount_msats = None;
@@ -1259,25 +1293,7 @@ pub fn parse_bolt12_offer(offer: &str) -> Result<Bolt12Offer> {
             TLV_SIGNATURE => {
                 signature = Some(hex::encode(r.value));
             }
-            TLV_OFFER_CHAINS => {
-                let network = match network_from_hrp(&hrp)? {
-                    BitcoinNetwork::Mainnet => bitcoin::Network::Bitcoin,
-                    BitcoinNetwork::Testnet => bitcoin::Network::Testnet,
-                    BitcoinNetwork::Regtest => bitcoin::Network::Regtest,
-                    BitcoinNetwork::Signet => bitcoin::Network::Signet,
-                };
-                use bitcoin::hashes::Hash;
-                let chain = bitcoin::blockdata::constants::genesis_block(network)
-                    .block_hash()
-                    .to_byte_array();
-                if r.value.is_empty()
-                    || r.value.len() % 32 != 0
-                    || !r.value.as_chunks::<32>().0.contains(&chain)
-                {
-                    anyhow::bail!("invalid or mismatched offer chains");
-                }
-            }
-            TLV_OFFER_METADATA => {}
+            TLV_OFFER_CHAINS | TLV_OFFER_METADATA => {}
             TLV_OFFER_FEATURES => {
                 if r.value.iter().any(|byte| byte & 0x55 != 0) {
                     anyhow::bail!("unsupported required offer feature");
@@ -1319,7 +1335,7 @@ pub fn parse_bolt12_offer(offer: &str) -> Result<Bolt12Offer> {
         Some(blinded_paths)
     };
 
-    let currency = if network_from_hrp(&hrp)? != BitcoinNetwork::Mainnet {
+    let currency = if !networks.contains(&BitcoinNetwork::Mainnet) {
         Some("tbtc".to_string())
     } else {
         currency
@@ -1461,13 +1477,7 @@ fn invoice_wire_network(hrp: &str, records: &[TlvRecord]) -> Result<BitcoinNetwo
     let Some(chain) = chain else {
         return Ok(BitcoinNetwork::Mainnet);
     };
-    use bitcoin::blockdata::constants::ChainHash;
-    for (hash, network) in [
-        (ChainHash::BITCOIN, BitcoinNetwork::Mainnet),
-        (ChainHash::TESTNET3, BitcoinNetwork::Testnet),
-        (ChainHash::REGTEST, BitcoinNetwork::Regtest),
-        (ChainHash::SIGNET, BitcoinNetwork::Signet),
-    ] {
+    for (hash, network) in SUPPORTED_CHAINS {
         if chain.value.as_slice() == hash.as_bytes() {
             return Ok(network);
         }
@@ -1736,8 +1746,10 @@ pub fn create_invoice_request(
     {
         anyhow::bail!("invalid request amount");
     }
+    let (hrp, wire) = decode_bolt12_bech32(&offer.offer)?;
+    let networks = offer_wire_networks(&hrp, &decode_tlv_stream(&wire)?)?;
     Ok(Bolt12InvoiceRequest {
-        network: network_from_hrp(&decode_bolt12_bech32(&offer.offer)?.0)?,
+        network: networks[0],
         offer: offer.offer.clone(),
         amount_msats,
         payer_node_id,
@@ -1797,9 +1809,9 @@ pub fn create_invoice_from_request(
     relative_expiry_secs: Option<u64>,
 ) -> Result<Bolt12Invoice> {
     let node_pubkey = hex::encode(node_key.public_key().serialize());
-    if !offer.is_amount_valid(request.amount_msats)
-        || request.network != network_from_hrp(&decode_bolt12_bech32(&offer.offer)?.0)?
-    {
+    let (hrp, wire) = decode_bolt12_bech32(&offer.offer)?;
+    let networks = offer_wire_networks(&hrp, &decode_tlv_stream(&wire)?)?;
+    if !offer.is_amount_valid(request.amount_msats) || !networks.contains(&request.network) {
         anyhow::bail!("request amount or network mismatch");
     }
 
@@ -1809,10 +1821,7 @@ pub fn create_invoice_from_request(
         .as_secs();
 
     let mut invoice = Bolt12Invoice {
-        invoice: format!(
-            "{}1",
-            invoice_hrp(network_from_hrp(&decode_bolt12_bech32(&offer.offer)?.0)?)
-        ),
+        invoice: format!("{}1", invoice_hrp(request.network)),
         description: offer.description.clone(),
         amount_msats: request.amount_msats,
         currency: offer.currency.clone().unwrap_or_else(|| "btc".to_string()),
@@ -1838,6 +1847,15 @@ pub fn create_invoice_from_request(
 
 /// Validate a BOLT12 invoice against expected parameters.
 pub fn validate_bolt12_invoice(invoice: &Bolt12Invoice, expected_amount_msats: u64) -> Result<()> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    validate_bolt12_invoice_at(invoice, expected_amount_msats, now)
+}
+
+fn validate_bolt12_invoice_at(
+    invoice: &Bolt12Invoice,
+    expected_amount_msats: u64,
+    now: u64,
+) -> Result<()> {
     validate_msats(invoice.amount_msats)?;
     if invoice.amount_msats != expected_amount_msats {
         return Err(anyhow!(
@@ -1846,11 +1864,6 @@ pub fn validate_bolt12_invoice(invoice: &Bolt12Invoice, expected_amount_msats: u
             invoice.amount_msats
         ));
     }
-
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
 
     if invoice.is_expired(now) {
         return Err(anyhow!("Invoice has expired"));
@@ -1865,9 +1878,19 @@ pub fn validate_bolt12_invoice_against_offer(
     offer: &Bolt12Offer,
     expected_amount_msats: u64,
 ) -> Result<()> {
-    validate_bolt12_invoice(invoice, expected_amount_msats)?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    validate_bolt12_invoice_against_offer_at(invoice, offer, expected_amount_msats, now)
+}
+
+fn validate_bolt12_invoice_against_offer_at(
+    invoice: &Bolt12Invoice,
+    offer: &Bolt12Offer,
+    expected_amount_msats: u64,
+    now: u64,
+) -> Result<()> {
+    validate_bolt12_invoice_at(invoice, expected_amount_msats, now)?;
     let parsed = parse_bolt12_invoice(&invoice.invoice)?;
-    validate_bolt12_invoice(&parsed, expected_amount_msats)?;
+    validate_bolt12_invoice_at(&parsed, expected_amount_msats, now)?;
     let parsed_offer = parse_bolt12_offer(&offer.offer)?;
     if !parsed_offer.is_amount_valid(expected_amount_msats) {
         anyhow::bail!("invoice violates encoded offer amount");
@@ -1881,7 +1904,9 @@ pub fn validate_bolt12_invoice_against_offer(
     let (offer_hrp, offer_wire) = decode_bolt12_bech32(&offer.offer)?;
     let (invoice_hrp, invoice_wire) = decode_bolt12_bech32(&invoice.invoice)?;
     let invoice_records = decode_tlv_stream(&invoice_wire)?;
-    if invoice_wire_network(&invoice_hrp, &invoice_records)? != network_from_hrp(&offer_hrp)? {
+    let offer_records = decode_tlv_stream(&offer_wire)?;
+    let invoice_network = invoice_wire_network(&invoice_hrp, &invoice_records)?;
+    if !offer_wire_networks(&offer_hrp, &offer_records)?.contains(&invoice_network) {
         anyhow::bail!("invoice network mismatch");
     }
     let is_standard = standard_invoice(&invoice_records);
@@ -1892,7 +1917,6 @@ pub fn validate_bolt12_invoice_against_offer(
         let is_offer_field = |record: &&TlvRecord| {
             (1..80).contains(&record.tag) || (1_000_000_000..2_000_000_000).contains(&record.tag)
         };
-        let offer_records = decode_tlv_stream(&offer_wire)?;
         if !invoice_records
             .iter()
             .filter(is_offer_field)
@@ -2086,10 +2110,74 @@ mod signature_vectors {
         let mismatch = validate_bolt12_invoice_against_offer(&signet, &offer, 2_000).unwrap_err();
         assert!(mismatch.to_string().contains("network mismatch"));
 
+        use bitcoin::blockdata::constants::ChainHash;
+        let mut signet_offer_fields = other_fields.to_vec();
+        signet_offer_fields.push(field(
+            TLV_OFFER_CHAINS,
+            ChainHash::SIGNET.as_bytes().to_vec(),
+        ));
+        // The standard offer and the invoice have network-neutral prefixes.
+        let signet_offer = parse_bolt12_offer(&offer_wire(&signet_offer_fields)).unwrap();
+        assert_eq!(signet_offer.currency.as_deref(), Some("tbtc"));
+        let request =
+            create_invoice_request(&signet_offer, 2_000, None, None, None, None, None, None)
+                .unwrap();
+        assert_eq!(request.network, BitcoinNetwork::Signet);
+        let wrong_network =
+            validate_bolt12_invoice_against_offer(&invoice, &signet_offer, 2_000).unwrap_err();
+        assert!(wrong_network.to_string().contains("network mismatch"));
+
+        different_chain.retain(|record| !(1..80).contains(&record.tag));
+        different_chain.extend_from_slice(&signet_offer_fields);
+        let signet_invoice = parse_bolt12_invoice(&sign(&different_chain)).unwrap();
+        validate_bolt12_invoice_against_offer(&signet_invoice, &signet_offer, 2_000).unwrap();
+
+        signet_offer_fields
+            .last_mut()
+            .unwrap()
+            .value
+            .extend_from_slice(ChainHash::BITCOIN.as_bytes());
+        let multiple_networks = parse_bolt12_offer(&offer_wire(&signet_offer_fields)).unwrap();
+        assert_eq!(multiple_networks.currency.as_deref(), Some("btc"));
+        assert_eq!(
+            offer_wire_networks("lno", &signet_offer_fields).unwrap(),
+            [BitcoinNetwork::Mainnet, BitcoinNetwork::Signet]
+        );
+        assert!(offer_wire_networks("lnot", &signet_offer_fields).is_err());
+
         records.retain(|record| record.tag != WIRE_INVOICE_PAYINFO);
         assert!(parse_bolt12_invoice(&sign(&records))
             .unwrap_err()
             .to_string()
             .contains("payinfo"));
+    }
+
+    #[test]
+    fn validates_core_lightning_regtest_invoice_from_the_proxy() {
+        // Captured over HTTPS from the Core Lightning v25.09 REST plugin.
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/bolt12-cln-regtest.json"))
+                .unwrap();
+        let offer = parse_bolt12_offer(fixture["offer"].as_str().unwrap()).unwrap();
+        let invoice = parse_bolt12_invoice(fixture["invoice"].as_str().unwrap()).unwrap();
+        let amount = fixture["amount_msats"].as_u64().unwrap();
+        let (hrp, wire) = decode_bolt12_bech32(&invoice.invoice).unwrap();
+        assert_eq!(
+            invoice_wire_network(&hrp, &decode_tlv_stream(&wire).unwrap()).unwrap(),
+            BitcoinNetwork::Regtest
+        );
+        satspath_handoff::bolt12(
+            &offer.offer,
+            Some(bitcoin::Network::Regtest),
+            invoice.created_at,
+        )
+        .expect("Core Lightning offer must also pass the receive parser");
+        assert!(invoice.verify_signature().unwrap());
+        validate_bolt12_invoice_against_offer_at(&invoice, &offer, amount, invoice.created_at)
+            .unwrap();
+        let expired_at = invoice.created_at + invoice.relative_expiry.unwrap();
+        let error = validate_bolt12_invoice_against_offer_at(&invoice, &offer, amount, expired_at)
+            .unwrap_err();
+        assert!(error.to_string().contains("expired"));
     }
 }

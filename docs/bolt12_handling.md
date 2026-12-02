@@ -56,16 +56,22 @@ network and expiry. The Merkle signature verifier is tested against the
 The native parser accepts the standard invoice layout and the existing
 experimental format. With a standard invoice, it verifies that the signed
 offer fields match the requested offer. Core Lightning owns the invoice
-request and checks the response against that request. The native offer validator
-still uses the offer's HRP for network selection. A non-mainnet offer with the
-standard `lno` prefix and a different chain in its TLVs requires updated offer
-validation before it can be resolved through this flow.
+request and checks the response against that request. For the standard `lno`
+prefix, the offer's `offer_chains` TLV determines which networks are eligible.
+With no chain TLV, the offer defaults to Bitcoin mainnet. The SDK requires the
+invoice's chain to be present in the requested offer's supported networks.
 
-Worker tests cover the REST contract with a mocked node. A live Core Lightning
-round trip and independent WASM invoice validation remain covered by the H8 gate.
+Worker tests cover the REST contract with a mocked node. A regtest exchange with
+Core Lightning v25.09 and Bitcoin Core v27.1 exercised the worker's HTTPS
+request with a restricted rune. The sender fetched a 2,500-sat invoice for the
+receiver's amountless offer over an open local channel, and the native SDK
+validated the returned invoice. The signed offer and invoice are checked into
+the [regtest fixture](../crates/satspath-core/tests/fixtures/bolt12-cln-regtest.json).
+Run `cargo test -p satspath-core validates_core_lightning_regtest_invoice_from_the_proxy`
+to verify the fixture. Independent WASM invoice validation remains gated.
 
 ## Remaining verification
 
 [Roadmap H8 / #208](https://github.com/satspath/satspath/issues/208) tracks the
-live Core Lightning round trip and the payable rollout gates. Host wallet
+payable rollout gates and further network coverage. Host wallet
 approval, execution and external wallet evidence have their own rollout steps.
