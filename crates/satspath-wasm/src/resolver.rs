@@ -25,12 +25,6 @@ struct DohAnswer {
 }
 
 #[derive(Deserialize)]
-struct WellKnownResponse {
-    profile: crate::types::PaymentProfile,
-    signature: String,
-}
-
-#[derive(Deserialize)]
 struct Nip05Response {
     names: std::collections::HashMap<String, String>,
     relays: Option<std::collections::HashMap<String, Vec<String>>>,
@@ -264,19 +258,14 @@ impl HttpsWellKnownResolver {
             .await
             .map_err(|e| format!("JSON parse failed: {:?}", e))?;
 
-        let data: WellKnownResponse = serde_wasm_bindgen::from_value(json)
+        let data: SignedPaymentProfile = serde_wasm_bindgen::from_value(json)
             .map_err(|e| format!("Deserialization failed: {:?}", e))?;
 
         if data.profile.alias.to_lowercase() != alias.to_lowercase() {
             return Err("Profile alias mismatch".to_string());
         }
 
-        serde_json::to_string(&SignedPaymentProfile {
-            profile: data.profile,
-            signature: data.signature,
-            hybrid_signature: None,
-        })
-        .map_err(|e| e.to_string())
+        serde_json::to_string(&data).map_err(|e| e.to_string())
     }
 }
 
@@ -458,6 +447,8 @@ fn uri_to_profile(alias: &str, uri: String) -> SignedPaymentProfile {
         hybrid_pubkey: None,
         pqc_required: false,
         revoked: false,
+        recovery_policy: None,
+        recovery: None,
     };
 
     SignedPaymentProfile {

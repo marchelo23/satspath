@@ -1,0 +1,30 @@
+name: WASM SDK
+
+on:
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  profile-parity:
+    name: Native and WASM profile conformance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b
+        with:
+          node-version: '24'
+      - run: cargo install wasm-pack --version 0.15.1 --locked
+      - run: cargo test -p satspath-conformance
+      - run: cargo test -p satspath-wasm
+      - run: wasm-pack test --node crates/satspath-wasm --test integration

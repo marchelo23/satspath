@@ -251,7 +251,7 @@ pub fn build_qr_payload(method: &PaymentMethod, amount_sats: u64) -> Result<Stri
         return Err("amount must be positive and within the Bitcoin supply".into());
     }
     match method {
-        PaymentMethod::Lightning { .. } => {
+        PaymentMethod::Lightning { .. } | PaymentMethod::Bolt12(_) => {
             Err("Lightning pointers cannot bind the amount; a verified invoice is required".into())
         }
         PaymentMethod::Onchain {
@@ -270,6 +270,7 @@ pub fn build_qr_payload(method: &PaymentMethod, amount_sats: u64) -> Result<Stri
             let expected = match network {
                 BitcoinNetwork::Mainnet => Network::Bitcoin,
                 BitcoinNetwork::Testnet => Network::Testnet,
+                BitcoinNetwork::Signet => Network::Signet,
                 BitcoinNetwork::Regtest => Network::Regtest,
             };
             let parsed = Address::from_str(address).map_err(|_| "invalid on-chain address")?;

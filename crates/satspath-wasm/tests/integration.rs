@@ -10,35 +10,73 @@ mod tests {
 
     // ── Fixtures ──────────────────────────────────────────────────────────────
 
-    /// Build a signed test profile using the WASM canonicalizer and profile domain separator.
+    const VECTORS: &str = include_str!("../../satspath-conformance/vectors/v1.json");
+
+    fn signature_vectors() -> Vec<serde_json::Value> {
+        let vectors: serde_json::Value = serde_json::from_str(VECTORS).unwrap();
+        vectors["vectors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|vector| vector["kind"] == "profile_signature")
+            .cloned()
+            .collect()
+    }
+
     fn make_signed_profile_json() -> String {
-        use secp256k1::{Keypair, Secp256k1, SecretKey};
-        use sha2::{Digest, Sha256};
+        signature_vectors()[0]["input"].to_string()
+    }
 
-        let secp = Secp256k1::new();
-        let secret_bytes = [1u8; 32];
-        let secret = SecretKey::from_slice(&secret_bytes).unwrap();
-        let keypair = Keypair::from_secret_key(&secp, &secret);
-        let pubkey = secp256k1::PublicKey::from_secret_key(&secp, &secret);
-        let pubkey_hex = hex::encode(pubkey.serialize());
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn core_conformance_vectors_match() {
+        use satspath_core::{crypto, PaymentProfile, SignedPaymentProfile};
+        use satspath_wasm::{
+            derive_identity_keypair_from_seed, fingerprint_pubkey, sign_profile_json,
+        };
 
-        let profile_json = format!(
-            r#"{{"alias":"test@example.com","identity_pubkey":"{pubkey_hex}","methods":[],"updated_at":1700000000}}"#
+        for vector in signature_vectors() {
+            let signed: SignedPaymentProfile =
+                serde_json::from_value(vector["input"].clone()).unwrap();
+            let profile_json = vector["input"]["profile"].to_string();
+            let expected = vector["expected"]["valid"].as_bool().unwrap();
+            assert_eq!(crypto::verify_signed_profile(&signed).unwrap(), expected);
+            assert_eq!(
+                verify_signed_profile(&vector["input"].to_string()),
+                expected
+            );
+            assert_eq!(
+                canonical_profile_json(&profile_json),
+                crypto::canonical_profile_bytes(&signed.profile).unwrap()
+            );
+            assert_eq!(
+                fingerprint_pubkey(&signed.profile.identity_pubkey),
+                crypto::fingerprint_pubkey(&signed.profile.identity_pubkey).unwrap()
+            );
+        }
+
+        let seed = [42; 32];
+        let native_key = crypto::derive_identity_key_from_seed(&seed, 7).unwrap();
+        let wasm_key = derive_identity_keypair_from_seed(&seed, 7).unwrap();
+        assert_eq!(
+            wasm_key.secret_key_hex(),
+            hex::encode(native_key.secret_bytes())
         );
+        assert!(derive_identity_keypair_from_seed(&[42; 15], 7).is_none());
 
-        let canonical_bytes = canonical_profile_json(&profile_json);
-
-        const DOMAIN_SEP: &[u8] = b"SatsPathProfileV1";
-        let mut hasher = Sha256::new();
-        hasher.update(DOMAIN_SEP);
-        hasher.update(&canonical_bytes);
-        let digest = hasher.finalize();
-
-        let msg = secp256k1::Message::from_digest_slice(&digest).unwrap();
-        let sig = secp.sign_schnorr_with_rng(&msg, &keypair, &mut rand_core::OsRng);
-        let sig_hex = hex::encode(sig.as_ref());
-
-        format!(r#"{{"profile":{profile_json},"signature":"{sig_hex}"}}"#)
+        let mut profile: PaymentProfile =
+            serde_json::from_value(signature_vectors()[0]["input"]["profile"].clone()).unwrap();
+        profile.identity_pubkey = wasm_key.pubkey_hex();
+        let signature = sign_profile_json(
+            &serde_json::to_string(&profile).unwrap(),
+            &wasm_key.secret_key_hex(),
+        );
+        let signed = SignedPaymentProfile {
+            profile,
+            signature,
+            hybrid_signature: None,
+        };
+        assert!(crypto::verify_signed_profile(&signed).unwrap());
     }
 
     // ── verify_signed_profile ─────────────────────────────────────────────────
@@ -54,20 +92,16 @@ mod tests {
 
     #[test]
     fn tampered_signature_returns_false() {
-        let mut signed_json = make_signed_profile_json();
-        // Flip the last hex char of the signature
-        let last = signed_json.pop().unwrap(); // closing "
-        let sig_last = signed_json.pop().unwrap();
-        let flipped = if sig_last == '0' { '1' } else { '0' };
-        signed_json.push(flipped);
-        signed_json.push(last);
-        assert!(!verify_signed_profile(&signed_json));
+        let mut signed: serde_json::Value =
+            serde_json::from_str(&make_signed_profile_json()).unwrap();
+        signed["signature"] = serde_json::Value::String("00".repeat(64));
+        assert!(!verify_signed_profile(&signed.to_string()));
     }
 
     #[test]
     fn tampered_profile_returns_false() {
         let signed_json = make_signed_profile_json();
-        let tampered = signed_json.replace("test@example.com", "evil@hacker.com");
+        let tampered = signed_json.replace("alice@satspath.dev", "evil@hacker.com");
         assert!(!verify_signed_profile(&tampered));
     }
 
@@ -92,17 +126,9 @@ mod tests {
 
     #[test]
     fn canonical_bytes_sorts_keys() {
-        // Even if input has keys in different order, output must be sorted
-        let unsorted = r#"{"z_key":"last","a_key":"first"}"#;
-        let bytes = canonical_profile_json(unsorted);
-        let s = String::from_utf8(bytes).unwrap();
-        // "a_key" must appear before "z_key" in the canonical output
-        let a_pos = s.find("a_key").unwrap();
-        let z_pos = s.find("z_key").unwrap();
-        assert!(
-            a_pos < z_pos,
-            "canonical JSON must sort keys alphabetically"
-        );
+        let bytes = canonical_profile_json(&signature_vectors()[0]["input"]["profile"].to_string());
+        let json = String::from_utf8(bytes).unwrap();
+        assert!(json.find("alias").unwrap() < json.find("identity_pubkey").unwrap());
     }
 
     #[test]

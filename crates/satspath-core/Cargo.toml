@@ -15,9 +15,6 @@ std = [
     "reqwest",
     "tokio-tungstenite",
     "futures-util",
-    "async-trait",
-    "rand",
-    "url",
     "hickory-resolver",
     "rusqlite",
 ]
@@ -55,15 +52,18 @@ tokio = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 tokio-tungstenite = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
-async-trait = { version = "0.1", optional = true }
-rand = { workspace = true, optional = true }
-url = { workspace = true, optional = true }
+async-trait = "0.1"
+rand = { workspace = true }
+url = { workspace = true }
 rusqlite = { workspace = true, optional = true }
 
 # WASM-only dependencies
-getrandom = { version = "0.2", features = ["js"], optional = true }
+
 web-sys = { version = "0.3", features = ["Request", "Response", "Headers", "Window", "RequestInit", "RequestMode"], optional = true }
 idna = "1.1.0"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
 
 [dev-dependencies]
 tempfile = "3"

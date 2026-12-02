@@ -385,10 +385,12 @@ impl DnsTxtResolver for MockDnsTxtResolver {
 /// This performs a real lookup but **cannot locally validate DNSSEC**, so every
 /// record it returns is marked `dnssec_validated = false`. It is therefore only
 /// usable under [`DnssecPolicy::DevInsecure`]; Strict mode fails closed.
+#[cfg(feature = "std")]
 pub struct DohTxtResolver {
     endpoint: String,
 }
 
+#[cfg(feature = "std")]
 impl Default for DohTxtResolver {
     /// Returns the default [`DohTxtResolver`] pointing at Cloudflare's DoH endpoint.
     fn default() -> Self {
@@ -396,6 +398,7 @@ impl Default for DohTxtResolver {
     }
 }
 
+#[cfg(feature = "std")]
 impl DohTxtResolver {
     /// Creates a new [`DohTxtResolver`] pointing at Cloudflare's DoH JSON endpoint.
     pub fn new() -> Self {
@@ -405,6 +408,7 @@ impl DohTxtResolver {
     }
 }
 
+#[cfg(feature = "std")]
 #[async_trait]
 impl DnsTxtResolver for DohTxtResolver {
     /// Fetch TXT answers over DoH, marking every returned record as unvalidated.
@@ -452,6 +456,7 @@ impl DnsTxtResolver for DohTxtResolver {
 }
 
 /// Extract the `"..."`-quoted character-strings from a DoH TXT `data` field.
+#[cfg(feature = "std")]
 fn extract_quoted_strings(data: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut chars = data.chars().peekable();

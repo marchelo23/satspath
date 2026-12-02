@@ -4,8 +4,12 @@ use satspath_handoff as check;
 
 /// Validate all supplied receiver fields, including metadata hidden by pointer priority.
 pub fn validate_method(method: &crate::PaymentMethod, sats: u64) -> crate::Result<()> {
-    validate(method, sats, chrono::Utc::now().timestamp(), None)
-        .map_err(crate::SatsPathError::InvalidPaymentPointer)
+    validate_method_at(method, sats, chrono::Utc::now().timestamp())
+}
+
+/// Validate a method against an explicit Unix clock without fixing a wallet network.
+pub fn validate_method_at(method: &crate::PaymentMethod, sats: u64, now: i64) -> crate::Result<()> {
+    validate(method, sats, now, None).map_err(crate::SatsPathError::InvalidPaymentPointer)
 }
 
 /// Validate a method for a specific wallet network, including Lightning invoices.

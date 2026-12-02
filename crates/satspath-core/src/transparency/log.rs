@@ -53,6 +53,7 @@ pub struct TransparencyLog {
 }
 
 impl TransparencyLog {
+    #[cfg(feature = "std")]
     pub(crate) fn from_parts(
         dir: PathBuf,
         log_id: String,
@@ -568,6 +569,7 @@ impl TransparencyLog {
         Ok(())
     }
 
+    #[cfg(feature = "std")]
     pub(crate) fn replace_checkpoint_by_hash_in_memory(
         &mut self,
         target_hash: &str,

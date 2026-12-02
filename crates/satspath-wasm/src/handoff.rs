@@ -1,6 +1,4 @@
 //! Validate methods before route selection and wallet payload construction.
-use bitcoin::Network;
-use satspath_handoff as check;
 
 /// Validate all supplied receiver fields, including metadata hidden by pointer priority.
 pub fn validate_method(method: &crate::types::PaymentMethod, sats: u64) -> Result<(), String> {
@@ -9,55 +7,7 @@ pub fn validate_method(method: &crate::types::PaymentMethod, sats: u64) -> Resul
 
 /// Validate using an explicit clock so expiry tests remain deterministic.
 fn validate(method: &crate::types::PaymentMethod, sats: u64, now: i64) -> Result<(), String> {
-    check::validate_method(method.into(), sats, now, None)
-}
-
-impl<'a> From<&'a crate::types::PaymentMethod> for check::PaymentMethod<'a> {
-    fn from(method: &'a crate::types::PaymentMethod) -> Self {
-        use crate::types::PaymentMethod;
-        match method {
-            PaymentMethod::Onchain {
-                network,
-                address,
-                silent_payment_pubkey,
-                ..
-            } => Self::Onchain {
-                network: match network {
-                    crate::types::BitcoinNetwork::Mainnet => Network::Bitcoin,
-                    crate::types::BitcoinNetwork::Testnet => Network::Testnet,
-                    crate::types::BitcoinNetwork::Regtest => Network::Regtest,
-                },
-                address: address.as_deref(),
-                silent_payment_pubkey: silent_payment_pubkey.as_deref(),
-            },
-            PaymentMethod::Lightning {
-                lightning_address,
-                lnurl,
-                bolt12,
-                receiver_pubkey,
-                ..
-            } => Self::Lightning {
-                lightning_address: lightning_address.as_deref(),
-                lnurl: lnurl.as_deref(),
-                bolt12: bolt12.as_deref(),
-                receiver_pubkey: receiver_pubkey.as_deref(),
-            },
-            PaymentMethod::Ark {
-                server,
-                pubkey,
-                vtxo_pointer,
-                opaque_uri,
-                expires_at,
-                ..
-            } => Self::Ark {
-                server,
-                pubkey,
-                vtxo_pointer: vtxo_pointer.as_deref(),
-                opaque_uri: opaque_uri.as_deref(),
-                expires_at: *expires_at,
-            },
-        }
-    }
+    satspath_core::handoff::validate_method_at(method, sats, now).map_err(|err| err.to_string())
 }
 
 /// Read the browser clock only on WASM; native tests use the system clock.
