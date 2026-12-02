@@ -53,10 +53,16 @@ The worker and the WASM helper check the invoice encoding. The native HTTP
 helper validates the signed invoices it can parse against the offer, amount,
 network and expiry. The Merkle signature verifier is tested against the
 [official BOLT 12 signature vector](https://github.com/lightning/bolts/blob/master/bolt12/signature-test.json).
-The native invoice parser still expects the experimental invoice TLV layout.
-Worker tests cover the REST contract with a mocked node. Standard invoice
-decoding, a live Core Lightning round trip and independent WASM invoice
-validation remain covered by the H8 gate.
+The native parser accepts the standard invoice layout and the existing
+experimental format. With a standard invoice, it verifies that the signed
+offer fields match the requested offer. Core Lightning owns the invoice
+request and checks the response against that request. The native offer validator
+still uses the offer's HRP for network selection. A non-mainnet offer with the
+standard `lno` prefix and a different chain in its TLVs requires updated offer
+validation before it can be resolved through this flow.
+
+Worker tests cover the REST contract with a mocked node. A live Core Lightning
+round trip and independent WASM invoice validation remain covered by the H8 gate.
 
 ## Remaining verification
 

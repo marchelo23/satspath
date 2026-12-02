@@ -1139,12 +1139,28 @@ impl Bolt12Invoice {
         let (Some(ref nid), Some(ref sig)) = (&self.node_id, &self.signature) else {
             return Ok(false);
         };
+        if let Ok((hrp, raw)) = decode_bolt12_bech32(&self.invoice) {
+            let records = decode_tlv_stream(&raw)?;
+            if standard_invoice(&records) {
+                return Ok(parse_standard_invoice(self.invoice.clone(), &hrp, &records)
+                    .is_ok_and(|parsed| parsed == *self));
+            }
+        }
         let records = self.to_unsigned_tlv_records()?;
         verify_legacy_wire_signature("invoice", &records, nid, sig)
     }
 
     /// Encode this invoice into a checksumless BOLT #12 Bech32 string (`lni1...` / `lnit1...`).
     pub fn encode(&self) -> Result<String> {
+        if let Ok((_, raw)) = decode_bolt12_bech32(&self.invoice) {
+            if standard_invoice(&decode_tlv_stream(&raw)?) {
+                let parsed = parse_bolt12_invoice(&self.invoice)?;
+                if parsed != *self {
+                    anyhow::bail!("invoice fields differ from signed wire data");
+                }
+                return Ok(parsed.invoice);
+            }
+        }
         let mut records = self.to_unsigned_tlv_records()?;
         if let Some(ref sig) = self.signature {
             let bytes = hex::decode(sig).context("invalid invoice signature hex")?;
@@ -1417,6 +1433,177 @@ pub fn parse_bolt12_invoice_request(request: &str) -> Result<Bolt12InvoiceReques
     })
 }
 
+const WIRE_INVOICE_PATHS: u64 = 160;
+const WIRE_INVOICE_PAYINFO: u64 = 162;
+const WIRE_INVOICE_CREATED_AT: u64 = 164;
+const WIRE_INVOICE_RELATIVE_EXPIRY: u64 = 166;
+const WIRE_INVOICE_PAYMENT_HASH: u64 = 168;
+const WIRE_INVOICE_AMOUNT: u64 = 170;
+const WIRE_INVOICE_NODE_ID: u64 = 176;
+const WIRE_INVREQ_CHAIN: u64 = 80;
+
+fn standard_invoice(records: &[TlvRecord]) -> bool {
+    records
+        .iter()
+        .any(|record| (160..240).contains(&record.tag))
+}
+
+fn invoice_wire_network(hrp: &str, records: &[TlvRecord]) -> Result<BitcoinNetwork> {
+    if !standard_invoice(records) {
+        return network_from_hrp(hrp);
+    }
+    if hrp != "lni" {
+        anyhow::bail!("standard BOLT12 invoices must use the lni prefix");
+    }
+    let chain = records
+        .iter()
+        .find(|record| record.tag == WIRE_INVREQ_CHAIN);
+    let Some(chain) = chain else {
+        return Ok(BitcoinNetwork::Mainnet);
+    };
+    use bitcoin::blockdata::constants::ChainHash;
+    for (hash, network) in [
+        (ChainHash::BITCOIN, BitcoinNetwork::Mainnet),
+        (ChainHash::TESTNET3, BitcoinNetwork::Testnet),
+        (ChainHash::REGTEST, BitcoinNetwork::Regtest),
+        (ChainHash::SIGNET, BitcoinNetwork::Signet),
+    ] {
+        if chain.value.as_slice() == hash.as_bytes() {
+            return Ok(network);
+        }
+    }
+    anyhow::bail!("unsupported invoice chain")
+}
+
+fn retain_usable_invoice_paths(
+    paths: Vec<BlindedPath>,
+    mut payinfo: &[u8],
+) -> Result<Vec<BlindedPath>> {
+    let mut usable = Vec::new();
+    for path in paths {
+        // Fixed fee, CLTV and HTLC limits occupy 26 bytes, followed by a u16 feature length.
+        let (header, remaining) = payinfo
+            .split_at_checked(28)
+            .context("truncated invoice payinfo")?;
+        let feature_len = usize::from(u16::from_be_bytes([header[26], header[27]]));
+        let (features, remaining) = remaining
+            .split_at_checked(feature_len)
+            .context("truncated invoice payinfo features")?;
+        if features.first() != Some(&0) && features.iter().all(|byte| byte & 0x55 == 0) {
+            usable.push(path);
+        }
+        payinfo = remaining;
+    }
+    if usable.is_empty() || !payinfo.is_empty() {
+        anyhow::bail!("invoice requires one payinfo per path and at least one usable path");
+    }
+    Ok(usable)
+}
+
+fn parse_standard_invoice(
+    normalized: String,
+    hrp: &str,
+    records: &[TlvRecord],
+) -> Result<Bolt12Invoice> {
+    let network = invoice_wire_network(hrp, records)?;
+    let mut paths = Vec::new();
+    let mut payinfo = None;
+    let mut request_metadata = None;
+    let mut payer_key = None;
+    let mut created_at = None;
+    let mut relative_expiry = 7200;
+    let mut payment_hash = None;
+    let mut amount_msats = 0;
+    let mut node_id = None;
+    let mut signature = None;
+
+    for record in records {
+        let value = record.value.as_slice();
+        match record.tag {
+            WIRE_INVOICE_PATHS => {
+                let mut cursor = Cursor::new(value);
+                while (cursor.position() as usize) < value.len() {
+                    paths.push(BlindedPath::decode_from_cursor(&mut cursor)?);
+                }
+            }
+            WIRE_INVOICE_PAYINFO => payinfo = Some(value),
+            WIRE_INVOICE_CREATED_AT => created_at = Some(read_tu64(value)?),
+            WIRE_INVOICE_RELATIVE_EXPIRY => {
+                relative_expiry = u64::from(u32::try_from(read_tu64(value)?)?)
+            }
+            WIRE_INVOICE_PAYMENT_HASH if value.len() == 32 => {
+                payment_hash = Some(hex::encode(value))
+            }
+            WIRE_INVOICE_AMOUNT => amount_msats = read_tu64(value)?,
+            WIRE_INVOICE_NODE_ID => {
+                validate_compressed_pubkey_bytes(value)?;
+                node_id = Some(hex::encode(value));
+            }
+            TLV_SIGNATURE => signature = Some(hex::encode(value)),
+            0 => request_metadata = Some(value),
+            88 => {
+                validate_compressed_pubkey_bytes(value)?;
+                payer_key = Some(value);
+            }
+            // Invoices echo the offer and the node's invoice request. Signed fallbacks
+            // remain on the wire for the host to interpret.
+            2 | 4 | 6 | 8 | 10 | 12 | 14 | 16 | 18 | 20 | 22 | WIRE_INVREQ_CHAIN | 82 | 84 | 86
+            | 89 | 90 | 91 | 172 => {}
+            174 => {
+                // MPP is the only known required invoice feature.
+                if value.first() == Some(&0)
+                    || value
+                        .iter()
+                        .rev()
+                        .enumerate()
+                        .any(|(offset, bits)| bits & if offset == 2 { 0x54 } else { 0x55 } != 0)
+                {
+                    anyhow::bail!("invalid or unsupported invoice feature");
+                }
+            }
+            tag if !(tag <= 239 || (1_000_000_000..=3_999_999_999).contains(&tag))
+                || tag.is_multiple_of(2) =>
+            {
+                anyhow::bail!("unknown BOLT12 invoice field: {tag}");
+            }
+            _ => {}
+        }
+    }
+    let key = node_id.as_deref().context("missing invoice node_id")?;
+    let sig = signature.as_deref().context("missing invoice signature")?;
+    let created_at = created_at.context("missing invoice creation time")?;
+    request_metadata.context("missing invoice request metadata")?;
+    payer_key.context("missing invoice request payer key")?;
+    let payment_hash = payment_hash.context("missing or invalid invoice payment hash")?;
+    validate_msats(amount_msats)?;
+    let blinded_paths =
+        retain_usable_invoice_paths(paths, payinfo.context("missing invoice payinfo")?)?;
+    if !verify_bolt12_tlv_signature("invoice", records, key, sig)? {
+        anyhow::bail!("invalid invoice signature");
+    }
+
+    Ok(Bolt12Invoice {
+        invoice: normalized,
+        description: None,
+        amount_msats,
+        currency: if network == BitcoinNetwork::Mainnet {
+            "btc"
+        } else {
+            "tbtc"
+        }
+        .into(),
+        created_at,
+        relative_expiry: Some(relative_expiry),
+        absolute_expiry: None,
+        payment_hash: Some(payment_hash),
+        fallback_address: None,
+        routes: None,
+        blinded_paths: Some(blinded_paths),
+        node_id,
+        signature,
+    })
+}
+
 /// Parse a BOLT12 invoice string (`lni1...`, `lnit1...`, or `lnib1...`), failing closed on malformed input.
 pub fn parse_bolt12_invoice(invoice: &str) -> Result<Bolt12Invoice> {
     let normalized = normalize_bolt12_bech32_str(invoice)?;
@@ -1435,6 +1622,9 @@ pub fn parse_bolt12_invoice(invoice: &str) -> Result<Bolt12Invoice> {
         anyhow::bail!("invalid BOLT12 invoice HRP: {hrp}");
     }
     let records = decode_tlv_stream(&raw).context("invalid BOLT12 invoice TLV stream")?;
+    if standard_invoice(&records) {
+        return parse_standard_invoice(normalized, &hrp, &records);
+    }
 
     let mut created_at = 0;
     let mut relative_expiry = None;
@@ -1688,16 +1878,47 @@ pub fn validate_bolt12_invoice_against_offer(
     {
         anyhow::bail!("invoice fields differ from signed wire data");
     }
-    let offer_network = network_from_hrp(&decode_bolt12_bech32(&offer.offer)?.0)?;
-    if network_from_hrp(&decode_bolt12_bech32(&invoice.invoice)?.0)? != offer_network {
+    let (offer_hrp, offer_wire) = decode_bolt12_bech32(&offer.offer)?;
+    let (invoice_hrp, invoice_wire) = decode_bolt12_bech32(&invoice.invoice)?;
+    let invoice_records = decode_tlv_stream(&invoice_wire)?;
+    if invoice_wire_network(&invoice_hrp, &invoice_records)? != network_from_hrp(&offer_hrp)? {
         anyhow::bail!("invoice network mismatch");
     }
-    let expected_key = parsed_offer.node_id.as_ref().or_else(|| {
+    let is_standard = standard_invoice(&invoice_records);
+    if is_standard {
+        if parsed != *invoice {
+            anyhow::bail!("invoice fields differ from signed wire data");
+        }
+        let is_offer_field = |record: &&TlvRecord| {
+            (1..80).contains(&record.tag) || (1_000_000_000..2_000_000_000).contains(&record.tag)
+        };
+        let offer_records = decode_tlv_stream(&offer_wire)?;
+        if !invoice_records
+            .iter()
+            .filter(is_offer_field)
+            .eq(offer_records.iter().filter(is_offer_field))
+        {
+            anyhow::bail!("invoice does not commit to the requested offer");
+        }
+    }
+    let invoice_key = invoice.node_id.as_ref();
+    let signer_matches = if let Some(issuer) = parsed_offer.node_id.as_ref() {
+        Some(issuer) == invoice_key
+    } else if is_standard {
+        // The gateway chooses the request path. Its invoice must be signed by
+        // the final blinded node on one of the paths committed to by the offer.
+        parsed_offer
+            .blinded_paths
+            .iter()
+            .flatten()
+            .any(|path| path.blinded_hops.last().map(|hop| &hop.blinded_node_id) == invoice_key)
+    } else {
         parsed_offer
             .primary_blinded_path()
-            .and_then(|p| p.blinded_hops.last().map(|h| &h.blinded_node_id))
-    });
-    if expected_key != invoice.node_id.as_ref() {
+            .and_then(|path| path.blinded_hops.last().map(|hop| &hop.blinded_node_id))
+            == invoice_key
+    };
+    if !signer_matches {
         anyhow::bail!("invoice signer does not match offer destination");
     }
     if !offer.is_amount_valid(expected_amount_msats) {
@@ -1784,5 +2005,91 @@ mod signature_vectors {
 
         assert!(verify_legacy_wire_signature("invoice", &records, &key, &signature).unwrap());
         assert!(!verify_bolt12_tlv_signature("invoice", &records, &key, &signature).unwrap());
+    }
+
+    #[test]
+    fn validates_standard_invoice_and_binds_it_to_the_exact_offer() {
+        let secp = secp256k1::Secp256k1::new();
+        let secret = secp256k1::SecretKey::from_slice(&[2; 32]).unwrap();
+        let keypair = secp256k1::Keypair::from_secret_key(&secp, &secret);
+        let key = keypair.public_key().serialize();
+        let key_hex = hex::encode(key);
+        let path = BlindedPath {
+            introduction_node_id: key_hex.clone(),
+            blinding_point: Some(key_hex.clone()),
+            blinded_hops: vec![BlindedHop {
+                blinded_node_id: key_hex,
+                encrypted_payload: "1234".into(),
+            }],
+        };
+        let created_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let field = |tag, value| TlvRecord { tag, value };
+        let offer_fields = [
+            field(TLV_OFFER_DESCRIPTION, b"first offer".to_vec()),
+            field(TLV_OFFER_NODE_ID, key.to_vec()),
+        ];
+        let offer_wire = |fields: &[TlvRecord]| {
+            encode_bolt12_bech32_checksumless("lno", &encode_tlv_stream(fields)).unwrap()
+        };
+        let offer = parse_bolt12_offer(&offer_wire(&offer_fields)).unwrap();
+        let mut records = offer_fields.to_vec();
+        records.extend([
+            field(0, vec![0; 8]),
+            field(88, key.to_vec()),
+            field(WIRE_INVOICE_PATHS, path.encode_bytes().unwrap()),
+            field(WIRE_INVOICE_PAYINFO, vec![0; 28]),
+            field(WIRE_INVOICE_CREATED_AT, write_tu64(created_at)),
+            field(WIRE_INVOICE_PAYMENT_HASH, vec![3; 32]),
+            field(WIRE_INVOICE_AMOUNT, write_tu64(2_000)),
+            field(WIRE_INVOICE_NODE_ID, key.to_vec()),
+        ]);
+        let sign = |records: &[TlvRecord]| {
+            let root = compute_bolt12_merkle_root(records).unwrap();
+            let digest = bolt12_signature_digest("invoice", &root);
+            let signature =
+                secp.sign_schnorr_no_aux_rand(&secp256k1::Message::from_digest(digest), &keypair);
+            let mut signed = records.to_vec();
+            signed.push(field(TLV_SIGNATURE, signature.as_ref().to_vec()));
+            encode_bolt12_bech32_checksumless("lni", &encode_tlv_stream(&signed)).unwrap()
+        };
+        let invoice_wire = sign(&records);
+        let invoice = parse_bolt12_invoice(&invoice_wire).unwrap();
+        assert_eq!(invoice.relative_expiry, Some(7200));
+        assert_eq!(invoice.encode().unwrap(), invoice_wire);
+        assert!(invoice.verify_signature().unwrap());
+        let mut altered = invoice.clone();
+        altered.payment_hash = Some("00".repeat(32));
+        assert!(!altered.verify_signature().unwrap());
+        assert!(altered.encode().is_err());
+        assert!(validate_bolt12_invoice_against_offer(&altered, &offer, 2_000).is_err());
+        validate_bolt12_invoice_against_offer(&invoice, &offer, 2_000).unwrap();
+        assert!(validate_bolt12_invoice_against_offer(&invoice, &offer, 2_001).is_err());
+
+        let mut other_fields = offer_fields;
+        other_fields[0].value = b"second offer with same signer".to_vec();
+        let other_offer = parse_bolt12_offer(&offer_wire(&other_fields)).unwrap();
+        let mismatch =
+            validate_bolt12_invoice_against_offer(&invoice, &other_offer, 2_000).unwrap_err();
+        assert!(mismatch.to_string().contains("does not commit"));
+
+        let mut different_chain = records.clone();
+        different_chain.push(field(
+            WIRE_INVREQ_CHAIN,
+            bitcoin::blockdata::constants::ChainHash::SIGNET
+                .as_bytes()
+                .to_vec(),
+        ));
+        let signet = parse_bolt12_invoice(&sign(&different_chain)).unwrap();
+        let mismatch = validate_bolt12_invoice_against_offer(&signet, &offer, 2_000).unwrap_err();
+        assert!(mismatch.to_string().contains("network mismatch"));
+
+        records.retain(|record| record.tag != WIRE_INVOICE_PAYINFO);
+        assert!(parse_bolt12_invoice(&sign(&records))
+            .unwrap_err()
+            .to_string()
+            .contains("payinfo"));
     }
 }
