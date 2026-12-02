@@ -234,3 +234,24 @@ HTTP profile fetches validate public payment metadata and reject private materia
 before it can be returned or persisted. Custom DNS server configurations reject
 private and reserved IP addresses; `HickoryDnssecTxtResolver::with_config` returns
 `Result`. Arbitrary DNS handles are available only in tests or with `test-utils`.
+
+## Browser WASM
+
+With the default `bip353` feature, construct `Bip353Resolver` and call
+`resolve_alias_async("₿user@example.com")`. The result is JSON containing the
+validated `bitcoin_uri`, canonical DNS name, proof-bounded TTL and resolution
+time. Treat the returned URI as DNS-authenticated discovery. Signed SatsPath
+profile resolution and browser quote selection use a separate API.
+
+The browser sends RFC 8484 DNS wire requests with DNSSEC requested (DO) to
+Cloudflare and Google. It builds an RFC 9102 proof from each response sequence
+and checks signatures, the requested name and signature validity against the
+IANA root anchors embedded in `dnssec-prover`. DoH operators can withhold
+responses. The browser requires both verified payment instructions to agree
+before returning a URI. Both providers see the queried name.
+
+Rejected promises expose a `code` property. `DnssecUnsigned` indicates absent
+DNSSEC authentication, `DnssecBogus` covers broken or expired proof data, and
+`DnssecDisagreement` indicates conflicting results from the providers.
+`DnsUnavailable` covers transport failure and `NoPaymentInstruction` covers
+missing records. None of these outcomes produces a payment instruction.

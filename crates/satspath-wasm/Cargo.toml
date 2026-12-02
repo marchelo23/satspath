@@ -9,7 +9,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["console_error_panic_hook", "bip353", "ark", "bolt12"]
-bip353 = []
+bip353 = ["dep:dnssec-prover"]
 ark = []
 bolt12 = []
 pqc = ["dep:satspath-pqc", "satspath-core/pqc"]
@@ -19,11 +19,14 @@ small_alloc = ["dep:wee_alloc"]
 bitcoin = { workspace = true }
 satspath-core = { path = "../satspath-core", default-features = false, features = ["wasm"] }
 satspath-handoff = { path = "../satspath-handoff" }
+dnssec-prover = { version = "0.6.10", optional = true }
 # WASM bindings
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = [
-    "Request", "Response", "Window", "RequestInit", "RequestMode"
+    "Request", "Response", "Window", "RequestInit", "RequestMode",
+    "AbortSignal", "Headers", "ReadableStream", "ReadableStreamDefaultReader",
+    "ReadableStreamReadResult", "RequestCredentials", "RequestRedirect"
 ] }
 console_error_panic_hook = { version = "0.1", optional = true }
 wee_alloc = { version = "0.4", optional = true }

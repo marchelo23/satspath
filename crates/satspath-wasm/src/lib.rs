@@ -5,7 +5,8 @@
 //!   - `canonical_profile_json` — deterministic canonical JSON bytes
 //!   - `fingerprint_pubkey` — 8-char pubkey fingerprint
 //!   - `topic_for_alias` — SHA-256 P2P topic derivation
-//!   - `resolve_alias` — preview resolver chain (read-only local registry, DoH BIP-353 without local DNSSEC, HTTPS well-known; Nostr relay fetch unimplemented)
+//!   - `ChainResolver` — preview signed-profile resolvers
+//!   - `Bip353Resolver` — client-validated DNSSEC payment instruction discovery
 //!   - `quote` — resolve + verify + route + build standard on-chain BIP-21 QR payload
 //!   - `build_qr_payload` — validated on-chain BIP-21 payment URI builder (Lightning, BOLT12, Silent Payments, and Ark fail closed in WASM)
 //!
@@ -18,6 +19,8 @@ use wasm_bindgen::prelude::*;
 #[global_allocator]
 static ALLOC: wee_alloc::WeeAlloc = wee_alloc::WeeAlloc::INIT;
 
+#[cfg(feature = "bip353")]
+pub mod bip353;
 #[cfg(feature = "bolt12")]
 pub mod bolt12;
 mod crypto;
@@ -29,6 +32,8 @@ mod ssrf;
 mod topic;
 pub mod types;
 
+#[cfg(feature = "bip353")]
+pub use bip353::Bip353Resolver;
 #[cfg(feature = "bolt12")]
 pub use bolt12::fetch_bolt12_invoice;
 pub use crypto::{
@@ -36,9 +41,7 @@ pub use crypto::{
     sign_profile_json, verify_signed_profile,
 };
 pub use helpers::{identifier_hash, mask_identifier};
-pub use resolver::{
-    Bip353Resolver, ChainResolver, HttpsWellKnownResolver, LocalRegistry, NostrNip05Resolver,
-};
+pub use resolver::{ChainResolver, HttpsWellKnownResolver, LocalRegistry, NostrNip05Resolver};
 pub use router::{build_qr_payload, fetch_fee_estimate, quote, select_route, select_route_live};
 pub use topic::topic_for_alias;
 pub use types::{

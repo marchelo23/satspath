@@ -28,7 +28,8 @@ There are no source packages here for the previously documented
 **Current limitations:** WASM shares profile types, signature verification, and
 method validation with native core. The browser has its own transports and routing policy. `LocalRegistry.add_profile` returns an error, Nostr
 relay querying is unimplemented, and the resolver chain has JSON serialization
-and BIP-353 parity gaps. It does not provide native local DNSSEC guarantees.
+gaps. Browser BIP-353 discovery is exposed separately through
+[`Bip353Resolver`](bip353_dns_resolution.md#browser-wasm).
 High-level `quote` is an experimental preview that can reject before returning
 a quote; it is not a production-ready resolve→pay integration.
 See [resolver source](../crates/satspath-wasm/src/resolver.rs) and
