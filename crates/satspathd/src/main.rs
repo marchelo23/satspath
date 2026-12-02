@@ -666,13 +666,9 @@ mod tests {
     }
 
     #[test]
-    fn profile_updates_reject_removed_and_unknown_fields() {
-        for body in [
-            serde_json::json!({"bolt12_offer": "lno1removed"}),
-            serde_json::json!({"lightning_address": "alice@example.com", "unknown": true}),
-        ] {
-            assert!(serde_json::from_value::<crate::types::ProfileUpdateRequest>(body).is_err());
-        }
+    fn profile_updates_reject_unknown_fields() {
+        let body = serde_json::json!({"lightning_address": "alice@example.com", "unknown": true});
+        assert!(serde_json::from_value::<crate::types::ProfileUpdateRequest>(body).is_err());
         assert!(
             serde_json::from_value::<crate::types::ProfileUpdateRequest>(
                 serde_json::json!({"lightning_address": "alice@example.com"})
@@ -1063,6 +1059,7 @@ mod tests {
             ark_pubkey: None,
             remove_methods: vec![],
             recovery_policy: Some(policy.clone()),
+            bolt12_offer: None,
         };
 
         let response = crate::handlers::profile::update_profile(&state, update_req).unwrap();

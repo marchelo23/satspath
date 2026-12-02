@@ -22,8 +22,8 @@ use crate::handlers::profile::ensure_signed_profile;
 use crate::handlers::resolve::resolve_profile;
 use crate::handlers::wallet::load_wallet;
 use crate::types::{
-    build_methods, pct, safety_status, EmailInvite, ReceiveRequest, ReceiveView, SendRequest,
-    SendResponse,
+    build_methods, pct, receive_rail_name, safety_status, EmailInvite, ReceiveRequest, ReceiveView,
+    SendRequest, SendResponse,
 };
 use crate::ui::qr_svg;
 
@@ -44,7 +44,7 @@ pub(crate) fn receive_view(state: &AppState, req: ReceiveRequest) -> Result<Rece
         let req_rail = req_rail.to_lowercase();
         methods
             .into_iter()
-            .find(|m| m.method_name().to_lowercase() == req_rail)
+            .find(|m| receive_rail_name(m).eq_ignore_ascii_case(&req_rail))
             .ok_or_else(|| {
                 anyhow::anyhow!(
                     "requested rail '{}' is not configured in your profile",
@@ -55,9 +55,7 @@ pub(crate) fn receive_view(state: &AppState, req: ReceiveRequest) -> Result<Rece
         let onchain = methods
             .iter()
             .find(|m| matches!(m, PaymentMethod::Onchain { .. }));
-        let lightning = methods
-            .iter()
-            .find(|m| matches!(m, PaymentMethod::Lightning { .. }));
+        let lightning = methods.iter().find(|m| receive_rail_name(m) == "Lightning");
         (if req.amount_sats.is_some() {
             onchain.or(lightning)
         } else {
@@ -67,6 +65,12 @@ pub(crate) fn receive_view(state: &AppState, req: ReceiveRequest) -> Result<Rece
             methods
                 .iter()
                 .find(|m| matches!(m, PaymentMethod::Ark { .. }))
+        })
+        .or_else(|| {
+            req.amount_sats
+                .is_none()
+                .then(|| methods.iter().find(|m| receive_rail_name(m) == "Bolt12"))
+                .flatten()
         })
         .ok_or_else(|| {
             anyhow::anyhow!("no receive methods -- add one via POST /v1/profile/methods")
@@ -91,7 +95,7 @@ pub(crate) fn receive_view(state: &AppState, req: ReceiveRequest) -> Result<Rece
 
     Ok(ReceiveView {
         alias: mask_identifier(&alias),
-        rail: method.method_name().to_string(),
+        rail: receive_rail_name(&method).to_string(),
         qr_svg: qr_svg(&payload)?,
         payload,
     })
@@ -108,6 +112,10 @@ pub(crate) fn receive_payload_for(method: &PaymentMethod) -> Result<String> {
         PaymentMethod::Lightning {
             lnurl: Some(url), ..
         } => url.clone(),
+        PaymentMethod::Lightning {
+            bolt12: Some(offer),
+            ..
+        } => format!("bitcoin:?lno={offer}"),
         PaymentMethod::Onchain {
             address,
             silent_payment_pubkey,
@@ -754,6 +762,7 @@ mod tests {
                 ark_pubkey: None,
                 remove_methods: vec![],
                 recovery_policy: None,
+                bolt12_offer: None,
             },
         )
         .unwrap();

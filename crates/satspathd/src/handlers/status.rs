@@ -23,7 +23,7 @@ pub(crate) fn status_response(state: &AppState) -> Result<StatusResponse> {
                 .profile
                 .methods
                 .iter()
-                .map(|m| m.method_name().to_string())
+                .map(|m| crate::types::receive_rail_name(m).to_string())
                 .collect()
         })
         .unwrap_or_default();

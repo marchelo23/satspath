@@ -233,7 +233,7 @@ Evidence: [persistence](crates/satspath-core/src/transparency/database.rs),
 
 | Capability | Next verifiable result |
 | --- | --- |
-| BOLT12 | Reintroduce and pass `acceptance_bolt12_offer_receive_method` for daemon amountless `bitcoin:?lno=...` receive (reverted in [#198](https://github.com/satspath/satspath/pull/198)); unify WASM/proxy contract, replace dummy invoice, and integrate a real CLN/LDK backend before enabling payment |
+| BOLT12 | Amountless daemon receive is covered by `acceptance_bolt12_offer_receive_method`. Unify the WASM and proxy contract, replace the dummy invoice, and integrate a real CLN/LDK backend before enabling payment |
 | Silent Payments | Preserve `acceptance_silent_payment_receive_method` (`bitcoin:[<addr>]?sp=<sp>[&amount=<btc>]`, landed in [#199](https://github.com/satspath/satspath/pull/199)), define `PaymentIntent` approval/confirmation contract, and test an external host wallet; private ECDH stays in the wallet |
 | Ark | Preserve `acceptance_ark_receive_uses_bip321_ark_param` (`bitcoin:?ark=<addr>[&amount=<btc>]`, landed in [#209](https://github.com/satspath/satspath/pull/209)), wire dashboard/ownership inputs, and test identified ASP/wallet implementations before enabling execution |
 | Swaps | Matrix by type/script/network; complete or reject unimplemented claims early and test claim/refund/recovery on testnet/regtest |

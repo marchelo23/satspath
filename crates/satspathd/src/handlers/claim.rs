@@ -158,6 +158,7 @@ pub(crate) fn claim_invite_handler(state: &AppState, body: ClaimRequest) -> Resu
         ark_asp_pubkey: None,
         remove_methods: vec![],
         recovery_policy: None,
+        bolt12_offer: None,
     };
 
     apply_method_updates(&mut wallet, &state.network, update_req, false)?;

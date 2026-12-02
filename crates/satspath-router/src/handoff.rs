@@ -43,6 +43,7 @@ pub fn validate_payload(
         validate_amount_sats(amount)?;
     }
     let expected_network = configured_network(network)?;
+    let network_is_mutinynet = network.trim().eq_ignore_ascii_case("mutinynet");
 
     match method {
         PaymentMethod::Onchain {
@@ -141,8 +142,29 @@ pub fn validate_payload(
                     validate_lnurl(url)?;
                     url
                 }
-                (None, None, Some(_)) => {
-                    bail!("BOLT12 offers are not supported as wallet handoffs")
+                (None, None, Some(offer)) => {
+                    anyhow::ensure!(
+                        amount_sats.is_none(),
+                        "BOLT12 receive does not return a payable invoice"
+                    );
+                    anyhow::ensure!(
+                        offer.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                            && payload == format!("bitcoin:?lno={offer}"),
+                        "BOLT12 receive URI must match the offer exactly"
+                    );
+                    let network = match expected_network {
+                        BitcoinNetwork::Mainnet => Network::Bitcoin,
+                        BitcoinNetwork::Testnet => Network::Testnet,
+                        BitcoinNetwork::Signet => Network::Signet,
+                        BitcoinNetwork::Regtest => Network::Regtest,
+                    };
+                    anyhow::ensure!(
+                        !network_is_mutinynet,
+                        "BOLT12 receive is unavailable on Mutinynet"
+                    );
+                    let now = chrono::Utc::now().timestamp().max(0) as u64;
+                    return satspath_handoff::bolt12(offer, Some(network), now)
+                        .map_err(anyhow::Error::msg);
                 }
                 _ => bail!("Lightning method must have exactly one supported pointer"),
             };

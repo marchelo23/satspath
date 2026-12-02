@@ -20,16 +20,15 @@ The native interfaces include:
 The offer→invoice-request→transport→invoice→wallet lifecycle is the intended
 integration sequence. Route scoring or parsing an offer alone does not complete it.
 
-## Receive and payable handoffs remain gated
+## Daemon receive offers
 
-Daemon BOLT12 receive was temporarily reverted out of `#197` in
-[#198](https://github.com/satspath/satspath/pull/198) so it can land in a
-dedicated change: `ProfileUpdateRequest` currently has no `bolt12_offer` field,
-and `acceptance_bolt12_offer_receive_method` in
-[`crates/satspathd/tests/e2e_daemon_flow.rs`](../crates/satspathd/tests/e2e_daemon_flow.rs)
-remains `#[ignore]` as the executable acceptance gate for `POST /v1/profile/methods`
-and amountless `bitcoin:?lno=...` output on `POST /v1/receive`. The CLI
-`wallet add-bolt12` command stores an offer in local CLI state only.
+Set `bolt12_offer` through `POST /v1/profile/methods`. The daemon validates
+the public offer against its configured network and stores it in the signed
+profile. `POST /v1/receive` with `rail: "bolt12"` and no `amount_sats` returns
+`bitcoin:?lno=<offer>` after checking network and expiry. Use
+`{"remove_methods":["bolt12"]}` to remove the offer while retaining another
+receive method. Coverage runs through
+[`acceptance_bolt12_offer_receive_method`](../crates/satspathd/tests/e2e_daemon_flow.rs).
 
 Daemon/router/WASM payable quote generation and `PaymentIntent` host-wallet
 dispatch reject BOLT12 until protocol-aware validation and wallet approval

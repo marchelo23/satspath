@@ -9,8 +9,7 @@
 //! - `regtest_`:     `#[ignore]`; needs Bitcoin Core regtest (`SATSPATH_BITCOIN_RPC_*`).
 //! - `live_`:        `#[ignore]`; touches the public internet (DNSSEC, ASPs).
 //! - `acceptance_`:  executable rail acceptance specs. Silent Payments (#199) and Ark
-//!   (#209) run as active gates on every PR; unimplemented rails (currently BOLT12)
-//!   keep `#[ignore]` until wired into the daemon.
+//!   (#209) receive coverage runs alongside the BOLT12 receive test.
 #![cfg(unix)]
 
 use std::{
@@ -590,12 +589,8 @@ async fn acceptance_silent_payment_receive_method() {
 
 /// Spec — BOLT12 offers as a first-class daemon receive method.
 ///
-/// Today `ProfileUpdateRequest` has no offer field and `build_methods` hard-codes
-/// `bolt12: None`. Required: accept an `lno1…` offer, validate it with
-/// `satspath_handoff::bolt12` against the daemon network, sign it into the
-/// profile, and emit a BIP-321 `bitcoin:?lno=` URI.
+/// Persist a network-valid offer and emit an amountless BIP-321 receive URI.
 #[tokio::test]
-#[ignore = "acceptance: BOLT12 daemon receive method not implemented yet"]
 async fn acceptance_bolt12_offer_receive_method() {
     use satspath_core::bolt12::{encode_bolt12_bech32_checksumless, encode_tlv_stream, TlvRecord};
     let chain = bitcoin::blockdata::constants::ChainHash::using_genesis_block(Network::Regtest);
@@ -634,6 +629,30 @@ async fn acceptance_bolt12_offer_receive_method() {
     let (status, body) = d.post("/v1/receive", json!({ "rail": "bolt12" })).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["payload"], format!("bitcoin:?lno={offer}"), "{body}");
+    assert_eq!(body["rail"], "Bolt12");
+    let (_, automatic) = d.post("/v1/receive", json!({})).await;
+    assert_eq!(automatic["payload"], body["payload"]);
+
+    let (status, rejected) = d
+        .post("/v1/receive", json!({ "rail": "bolt12", "amount_sats": 1 }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(rejected["error"]
+        .as_str()
+        .unwrap()
+        .contains("payable invoice"));
+    let (status, quote) = d
+        .post_auth("/v1/quote", json!({ "recipient": ALIAS, "amount_sats": 1 }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{quote}");
+    assert_eq!(quote["status"], "no_route", "{quote}");
+
+    let wrong_network = TestDaemon::spawn("devnet");
+    wrong_network.verify_alias(ALIAS).await;
+    let (status, _) = wrong_network
+        .post_auth("/v1/profile/methods", json!({ "bolt12_offer": offer }))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 /// Spec — Ark receive pointers use a standard wallet-scannable URI.

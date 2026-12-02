@@ -170,6 +170,7 @@ pub(crate) fn apply_method_updates(
         validate_bitcoin_address, validate_compressed_pubkey, validate_lightning_address,
     };
     let has_method = body.lightning_address.is_some()
+        || body.bolt12_offer.is_some()
         || body.onchain_address.is_some()
         || body.onchain_pubkey.is_some()
         || body.silent_payment_address.is_some()
@@ -191,6 +192,7 @@ pub(crate) fn apply_method_updates(
     for method in &body.remove_methods {
         match method.as_str() {
             "lightning" => wallet.lightning_address = None,
+            "bolt12" => wallet.bolt12_offer = None,
             "onchain" => {
                 wallet.onchain_address = None;
                 wallet.onchain_pubkey = None;
@@ -208,6 +210,22 @@ pub(crate) fn apply_method_updates(
     if let Some(addr) = body.lightning_address {
         validate_lightning_address(&addr)?;
         wallet.lightning_address = Some(addr);
+    }
+    if let Some(offer) = body.bolt12_offer {
+        let method = satspath_core::PaymentMethod::Lightning {
+            label: "BOLT12 Offer".into(),
+            lightning_address: None,
+            lnurl: None,
+            bolt12: Some(offer.clone()),
+            receiver_pubkey: None,
+        };
+        satspath_router::handoff::validate_payload(
+            &method,
+            &format!("bitcoin:?lno={offer}"),
+            network,
+            None,
+        )?;
+        wallet.bolt12_offer = Some(offer);
     }
     if let Some(addr) = body.onchain_address {
         validate_bitcoin_address(&addr, crate::types::bitcoin_network(network))?;
