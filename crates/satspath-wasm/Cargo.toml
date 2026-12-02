@@ -12,11 +12,12 @@ default = ["console_error_panic_hook", "bip353", "ark", "bolt12"]
 bip353 = []
 ark = []
 bolt12 = []
-pqc = ["dep:satspath-pqc"]
+pqc = ["dep:satspath-pqc", "satspath-core/pqc"]
 small_alloc = ["dep:wee_alloc"]
 
 [dependencies]
 bitcoin = { workspace = true }
+satspath-core = { path = "../satspath-core", default-features = false, features = ["wasm"] }
 satspath-handoff = { path = "../satspath-handoff" }
 # WASM bindings
 wasm-bindgen = "0.2"
@@ -36,9 +37,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 js-sys = "0.3"
 
-# getrandom for WASM
-getrandom = { version = "0.2", features = ["js"] }
-
 # Standards-compliant URL and query parsing
 url = { version = "2", default-features = false, features = ["serde"] }
 
@@ -48,13 +46,8 @@ satspath-pqc = { path = "../satspath-pqc", optional = true }
 # Bech32 for address validation
 bech32 = "0.9"
 
-# Hmac for BIP-32/identity key derivation
-hmac = "0.12"
-
 # serde_wasm_bindgen for deserializing from JS values
 serde-wasm-bindgen = "0.6"
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
 
 [dev-dependencies]
 wasm-bindgen-test = "0.3"

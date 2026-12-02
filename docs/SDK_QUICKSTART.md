@@ -25,8 +25,8 @@ Do not assume `@satspath/wasm` is available from npm based on this checkout.
 There are no source packages here for the previously documented
 `@satspath/resolvers` or `@satspath/router` installs.
 
-**Current limitations:** WASM is a separate implementation, not native core
-compiled for the browser. `LocalRegistry.add_profile` returns an error, Nostr
+**Current limitations:** WASM shares profile types, signature verification, and
+method validation with native core. The browser has its own transports and routing policy. `LocalRegistry.add_profile` returns an error, Nostr
 relay querying is unimplemented, and the resolver chain has JSON serialization
 and BIP-353 parity gaps. It does not provide native local DNSSEC guarantees.
 High-level `quote` is an experimental preview that can reject before returning

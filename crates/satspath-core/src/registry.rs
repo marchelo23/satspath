@@ -323,11 +323,9 @@ impl Registry {
     }
 }
 
-use crate::resolver::ProfileResolver;
-use async_trait::async_trait;
-
-#[async_trait]
-impl ProfileResolver for Registry {
+#[cfg(feature = "std")]
+#[async_trait::async_trait]
+impl crate::resolver::ProfileResolver for Registry {
     /// Resolve `alias` against the local registry and enforce profile expiry.
     async fn resolve_alias(&self, alias: &str) -> Result<SignedPaymentProfile> {
         // We clone to return an owned value, as ProfileResolver returns owned data

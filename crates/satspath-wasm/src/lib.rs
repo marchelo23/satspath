@@ -33,7 +33,7 @@ pub mod types;
 pub use bolt12::fetch_bolt12_invoice;
 pub use crypto::{
     canonical_profile_json, derive_identity_keypair_from_seed, fingerprint_pubkey,
-    verify_signed_profile,
+    sign_profile_json, verify_signed_profile,
 };
 pub use helpers::{identifier_hash, mask_identifier};
 pub use resolver::{
@@ -51,7 +51,7 @@ pub use types::{
 /// Initialize the WASM module (better panic messages in JS console).
 /// Call once at startup in Node.js: `init()`.
 #[wasm_bindgen(start)]
-pub fn main() {
+pub fn initialize() {
     #[cfg(feature = "console_error_panic_hook")]
     console_error_panic_hook::set_once();
 }

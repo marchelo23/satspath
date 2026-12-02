@@ -38,10 +38,11 @@ pub use ark::{
     ArkReceivePointer, ArkRouteKind, ClientValidationReport,
 };
 pub use bip321::{parse_bip321, Bip321Instruction, ParsedBip321Uri};
+#[cfg(feature = "std")]
+pub use bip353::DohTxtResolver;
 pub use bip353::{
     parse_bip353_name, resolve_bip353, resolve_bip353_with, verify_bip353_ownership, Bip353Name,
-    Bip353Resolution, DnsTxtRecord, DnsTxtResolver, DnssecPolicy, DohTxtResolver,
-    MockDnsTxtResolver,
+    Bip353Resolution, DnsTxtRecord, DnsTxtResolver, DnssecPolicy, MockDnsTxtResolver,
 };
 pub use bip353_publish::{
     assert_public_payment_instruction, authorize_dns_update, chunk_txt, dns_update_challenge,

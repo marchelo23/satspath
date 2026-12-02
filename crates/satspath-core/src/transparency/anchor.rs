@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::catena::{catena_commitment, CONTINUATION_BTC, CONTINUATION_SATOSHIS, MAX_CATENA_HOPS};
+use super::catena::catena_commitment;
+#[cfg(feature = "std")]
+use super::catena::{CONTINUATION_BTC, CONTINUATION_SATOSHIS, MAX_CATENA_HOPS};
 use crate::BitcoinNetwork;
 
 #[cfg(feature = "std")]
