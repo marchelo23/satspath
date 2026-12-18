@@ -44,6 +44,13 @@ function normalizeDomain(value) {
   return normalized;
 }
 
+export function validateCanonicalAlias(alias) {
+  if (typeof alias !== "string") throw new TypeError("Expected alias");
+  const parts = alias.split("@");
+  if (parts.length !== 2) throw new RangeError("Expected name@domain");
+  return `${normalizeLabel(parts[0], "name")}@${normalizeDomain(parts[1])}`;
+}
+
 function parseAuthorizationUrl(rawUrl, expectedDomain) {
   if (typeof rawUrl !== "string") {
     throw new TypeError("Authorization URL must be a string");

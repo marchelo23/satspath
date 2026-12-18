@@ -25,7 +25,20 @@ export function createHostedClaims({ domains, authenticate, withAliasLease, daem
 /** Server-side adapter to an authenticated daemon transport scoped to the account. */
 export function daemonClient(request) {
   return {
-    challenge: (account, body) => request(account, "/v1/onboarding/challenge", body),
-    verify: (account, body) => request(account, "/v1/onboarding/verify", body),
+    async challenge(account, body) {
+      const result = await request(account, "/v1/onboarding/challenge", body);
+      if (!/^(02|03)[0-9a-f]{64}$/.test(account.identityPubkey ?? "") ||
+          JSON.parse(result.body).signed_profile?.profile?.identity_pubkey !== account.identityPubkey) {
+        throw new Error("Daemon identity does not match the account");
+      }
+      return result;
+    },
+    async verify(account, body) {
+      const result = await request(account, "/v1/onboarding/verify", body);
+      if (result?.signed_profile?.profile?.identity_pubkey !== account.identityPubkey) {
+        throw new Error("Registered identity does not match the account");
+      }
+      return result;
+    },
   };
 }

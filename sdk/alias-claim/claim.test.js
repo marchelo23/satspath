@@ -27,7 +27,7 @@ test("chello claims locally without payment methods, with independent domain pol
     if (path.endsWith("/challenge")) {
       assert.deepEqual(Object.keys(body), ["alias"]);
       const domain = body.alias.split("@")[1];
-      const profile = { alias: body.alias, methods: [] };
+      const profile = { alias: body.alias, methods: [], identity_pubkey: account.identityPubkey };
       const url = `https://${domain}/.well-known/satspath/authorization/${identifier_hash}`;
       pending = { url, challenge_id: "fixture", expires_at, body: JSON.stringify({
         protocol: "satspath-domain-authorization.v1", challenge_id: "fixture", expires_at,
@@ -40,14 +40,14 @@ test("chello claims locally without payment methods, with independent domain pol
     assert.equal(response.status, 200);
     assert.equal(await response.text(), pending.body);
     if (breakVerify) throw new Error("Verify failed");
-    return { status: "registered", moves_funds: false, signed_profile: { profile: { alias: body.alias, methods: [] } } };
+    return { status: "registered", moves_funds: false, signed_profile: { profile: { alias: body.alias, methods: [], identity_pubkey: account.identityPubkey } } };
   });
   const claim = createHostedClaims({
     domains: {
       "satspath.com": { publisher: reserved, mayClaim: account => account.reserved },
       "daemon.satspath.com": { publisher: publicDomain, mayClaim: () => true },
     },
-    authenticate: async session => session,
+    authenticate: async session => session && { ...session, identityPubkey: "02" + "ab".repeat(32) },
     withAliasLease: async ({ accountId }, run) => { assert.ok(accountId); return run(); },
     daemon, now,
   });
@@ -71,4 +71,15 @@ test("chello claims locally without payment methods, with independent domain pol
   await assert.rejects(() => claim({ name: "chello", domain: "daemon.satspath.com", session: { id: "public" } }));
   assert.equal(objects.size, 0);
   assert.equal((await publicDomain.serve(new Request(pending.url))).status, 404);
+});
+
+test("daemon transport rejects an identity different from the authenticated account", async () => {
+  const account = { identityPubkey: "02" + "ab".repeat(32) };
+  const profile = { identity_pubkey: "03" + "cd".repeat(32) };
+  const daemon = daemonClient(async () => ({
+    body: JSON.stringify({ signed_profile: { profile } }),
+    signed_profile: { profile },
+  }));
+  await assert.rejects(() => daemon.challenge(account, {}), /identity/);
+  await assert.rejects(() => daemon.verify(account, {}), /identity/);
 });

@@ -60,3 +60,28 @@ deployment.
 Run `npm test` here for the local rehearsal. It exercises the SDK with an
 in-memory R2 substitute and a daemon protocol fixture. Core's registration and
 signature verification are exercised separately by the daemon HTTPS tests.
+
+## Core and SDK rehearsal
+
+Run the SDK suite on Node 22.13 or later. The `./sqlite` export supplies
+`createSqliteClaimRegistry(path)` for a trusted Node backend. Place the
+database in a private directory and share one database across processes of
+that operator. SQLite serializes each alias and persists its owner across
+restarts. The first authorized attempt reserves the name for that account.
+A failed attempt preserves its ownership so an ambiguous daemon commit cannot
+transfer the name. If the process dies while a claim is running, reconcile
+against the daemon before clearing its operation lock. Hosted Workers should
+use a shared backend with equivalent semantics.
+
+The authenticated account record must include its stable ID and pinned
+`identityPubkey`. The daemon adapter checks that key before releasing any
+challenge and again on registration. The host supplies sessions, enrollment
+and daemon provisioning.
+
+From the workspace root, run the SDK against the real daemon handlers and a
+local TLS server using a temporary home and certificate:
+
+```sh
+SATSPATH_MANAGED_CLAIM_NODE="$(command -v node)" \
+  cargo test --locked -p satspathd --bin satspathd chello_alias_only
+```
