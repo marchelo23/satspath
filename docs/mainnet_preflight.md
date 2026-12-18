@@ -37,6 +37,23 @@ Confirm that the receiving wallet can prove control of that key. A wallet
 that exposes only a different internal signing key cannot complete this
 proof. Keep the rail blocked in that case. Never export a spending key.
 
+### Arkade Money compatibility
+
+The [Arkade receive screen](https://github.com/arkade-os/wallet/blob/master/src/screens/Wallet/Receive/QrCode.tsx)
+uses a boarding address for its Bitcoin destination. Its
+[boarding contract](https://arkade-os.github.io/ts-sdk/variables/BoardingContractHandler.html)
+uses a script tree. The current on-chain ownership verifier supports
+P2WPKH and key-only P2TR, so that boarding address cannot satisfy the
+Taproot proof even if its checksum and network are correct.
+
+For Ark, the [SDK constructs the output](https://github.com/arkade-os/ts-sdk/blob/master/packages/sdk/src/script/base.ts)
+with a Taproot NUMS internal key and spending scripts. The standard wallet
+controls a script path. It cannot provide the direct output-key signature
+required here. The [connect link](https://github.com/arkade-os/wallet#app-links)
+can share public data with approval. A compatible ownership proof would
+also need to bind the wallet signer to the actual contract and destination.
+Treat both addresses as unverified until those checks are supported.
+
 ## Pilot order
 
 Start with the on-chain method to check the alias, signed profile and amount

@@ -68,7 +68,7 @@ checkout. A native wallet can call the resolver with a single dependency.
 satspath-sdk = { path = "crates/satspath-sdk" }
 ```
 
-The [compiled SDK example](../crates/satspath-sdk/src/lib.rs) uses
+The [runnable SDK example](../crates/satspath-sdk/examples/mainnet_preflight.rs) uses
 `Bip353Resolver` and `alias_handoffs::resolve_mainnet_preflight` for
 on-chain only. Use a stable, private directory for identity continuity.
 Enable Lightning only when the user is ready to request an invoice. For
