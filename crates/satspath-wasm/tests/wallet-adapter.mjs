@@ -72,3 +72,22 @@ await assert.rejects(() => adapter.inspect({
   ...arkadeReaders(mockWallet, async () => makeArkdInfo('bitcoin')),
   lightning: blinkReader('alice@blink.sv', readMetadata()),
 }));
+
+// Seed a real WASM resolver with a signed fixture so prepare stays offline.
+const fixture = JSON.parse(await readFile(
+  new URL('../../satspath-conformance/vectors/sdk-signed-onchain.json', import.meta.url), 'utf8',
+));
+class FixtureResolver extends sdk.ChainResolver {
+  constructor() {
+    super();
+    this.local_registry.add_profile(JSON.stringify(fixture));
+  }
+}
+const local = createWalletAdapter({ ...sdk, ChainResolver: FixtureResolver });
+const request = {
+  alias: fixture.profile.alias, network: 'regtest', amountSats: 1, rail: 'onchain',
+  identityPin: fixture.profile.identity_pubkey,
+};
+const handoff = await local.prepare(request);
+assert.equal(handoff.payment_uri, 'bitcoin:' + fixture.profile.methods[0].address + '?amount=0.00000001');
+await assert.rejects(() => local.prepare({ ...request, network: 'mainnet' }));
