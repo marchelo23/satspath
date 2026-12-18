@@ -828,6 +828,7 @@ pub(crate) fn eligible_attestation(
 
 pub(crate) fn rotate_profile_key(state: &AppState) -> Result<KeyRotationResponse> {
     use satspath_core::crypto::fingerprint_pubkey;
+    super::onboarding::recover_registration_wallet(state)?;
     let mut wallet = load_wallet(&state.home)?;
     let alias = wallet
         .alias
@@ -931,6 +932,7 @@ pub(crate) fn recover_profile_key(
     use satspath_core::recovery::verify_key_recovery;
 
     validate_recovery_request_shape(&body)?;
+    super::onboarding::recover_registration_wallet(state)?;
 
     let alias = body.alias;
     let proof = body.proof;
@@ -1695,6 +1697,27 @@ mod tests {
         };
 
         (state, predecessor, successor)
+    }
+
+    #[test]
+    fn rotate_profile_key_recovers_registration_wallet_before_rotating() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _, successor) = setup_pending_registration_wallet_with_address(
+            dir.path(),
+            "alice@example.com",
+            &test_devnet_onchain_address(),
+        );
+        save_wallet(&state.home, &successor).unwrap();
+
+        let store = TransactionalTransparencyStore::open(dir.path()).unwrap();
+        assert!(store.registration_wallet().unwrap().is_some());
+
+        let _resp = rotate_profile_key(&state).unwrap();
+
+        let store = TransactionalTransparencyStore::open(dir.path()).unwrap();
+        assert!(store.registration_wallet().unwrap().is_none());
+
+        crate::handlers::onboarding::recover_registration_wallet(&state).unwrap();
     }
 
     #[test]
