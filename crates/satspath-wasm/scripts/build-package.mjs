@@ -48,7 +48,7 @@ try {
   if ((await readdir(destination)).length !== 0) {
     throw new Error(`Package directory must be empty: ${destination}`);
   }
-  const files = ["LICENSE", "README.md", "bundler/", "signed-profile/"];
+  const files = ["LICENSE", "README.md", "bundler/", "signed-profile/", "wallet/"];
   const exports = {};
   const sideEffects = new Set();
   for (const { subpath, target, directory, manifest } of builds) {
@@ -74,6 +74,15 @@ try {
   }
   await cp(join(repository, "LICENSE"), join(destination, "LICENSE"));
   await cp(join(crateDir, "README.md"), join(destination, "README.md"));
+  const walletOutput = join(destination, "wallet");
+  await mkdir(walletOutput, { recursive: true });
+  for (const name of ["index.js", "index.d.ts"]) {
+    await cp(join(repository, "sdk", "wallet-adapter", name), join(walletOutput, name));
+  }
+  exports["./wallet"] = {
+    types: "./wallet/index.d.ts",
+    import: "./wallet/index.js",
+  };
 
   const metadata = {
     name: "@satspath/wasm",

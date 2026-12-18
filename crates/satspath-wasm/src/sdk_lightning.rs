@@ -86,30 +86,31 @@ pub(crate) async fn prepare(
     )
     .map_err(|error| resolution(&error.to_string()))?;
     let amount_msats = request.amount_sats * 1_000;
-    let metadata: Metadata = fetch_json(&metadata_url, "LNURL metadata")
+    let metadata_value: serde_json::Value = fetch_json(&metadata_url, "LNURL metadata")
         .await
         .map_err(|error| resolution(&error))?;
-    if metadata.tag != "payRequest"
-        || !(metadata.min_sendable..=metadata.max_sendable).contains(&amount_msats)
-    {
-        return Err(resolution(
-            "LNURL metadata does not offer the requested amount",
-        ));
-    }
-    let mut callback =
-        url::Url::parse(&metadata.callback).map_err(|error| resolution(&error.to_string()))?;
-    if callback.origin() != metadata_url.origin()
-        || callback.fragment().is_some()
-        || !callback.username().is_empty()
-        || callback.password().is_some()
-        || callback.query_pairs().any(|(key, _)| {
-            key.eq_ignore_ascii_case("amount") || key.eq_ignore_ascii_case("comment")
-        })
-    {
-        return Err(resolution(
-            "browser LNURL callback must use the same HTTPS origin and unambiguous parameters",
-        ));
-    }
+    let (mut callback, mainnet_meta_str) = if request.network == bitcoin::Network::Bitcoin {
+        let address = match verified.method() {
+            satspath_core::PaymentMethod::Lightning {
+                lightning_address: Some(address),
+                ..
+            } => address,
+            _ => return Err(resolution("verified Lightning method missing address")),
+        };
+        let (callback_str, meta_str) = satspath_core::wallet_inspection::validate_lnurl_metadata(
+            address,
+            &metadata_value,
+            amount_msats,
+        )
+        .map_err(resolution)?;
+        let callback = url::Url::parse(callback_str)
+            .map_err(|_| resolution("invalid Lightning callback URL"))?;
+        (callback, Some(meta_str))
+    } else {
+        let callback = legacy_callback_url(&metadata_value, &metadata_url, amount_msats)
+            .map_err(resolution)?;
+        (callback, None)
+    };
     callback
         .query_pairs_mut()
         .append_pair("amount", &amount_msats.to_string());
@@ -122,11 +123,50 @@ pub(crate) async fn prepare(
     let payload = invoice
         .pr
         .ok_or_else(|| resolution("LNURL callback returned no invoice"))?;
+    if let Some(meta_str) = mainnet_meta_str {
+        satspath_handoff::bolt11_lnurl(
+            &payload,
+            request.amount_sats,
+            bitcoin::Network::Bitcoin,
+            current_time().max(0) as u64,
+            None,
+            meta_str,
+        )
+        .map_err(|_| resolution("LNURL invoice failed mainnet validation"))?;
+    }
     let handoff = verified
         .finish_at(payload, current_time())
         .map_err(rejected)?;
     let output = serde_json::to_string(&handoff).map_err(|error| error.to_string())?;
     Ok(js_sys::JSON::parse(&output)?.unchecked_into())
+}
+
+fn legacy_callback_url(
+    metadata_value: &serde_json::Value,
+    metadata_url: &url::Url,
+    amount_msats: u64,
+) -> Result<url::Url, &'static str> {
+    let metadata: Metadata =
+        serde_json::from_value(metadata_value.clone()).map_err(|_| "invalid LNURL metadata")?;
+    if metadata.tag != "payRequest"
+        || !(metadata.min_sendable..=metadata.max_sendable).contains(&amount_msats)
+    {
+        return Err("LNURL metadata does not offer the requested amount");
+    }
+    let callback = url::Url::parse(&metadata.callback).map_err(|_| "invalid LNURL callback URL")?;
+    if callback.origin() != metadata_url.origin()
+        || callback.fragment().is_some()
+        || !callback.username().is_empty()
+        || callback.password().is_some()
+        || callback.query_pairs().any(|(key, _)| {
+            key.eq_ignore_ascii_case("amount") || key.eq_ignore_ascii_case("comment")
+        })
+    {
+        return Err(
+            "browser LNURL callback must use the same HTTPS origin and unambiguous parameters",
+        );
+    }
+    Ok(callback)
 }
 
 async fn fetch_json<T: DeserializeOwned>(url: &url::Url, label: &str) -> Result<T, String> {

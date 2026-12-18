@@ -61,3 +61,14 @@ pub fn initialize() {
     #[cfg(feature = "console_error_panic_hook")]
     console_error_panic_hook::set_once();
 }
+
+#[cfg(feature = "signed-profile-handoff")]
+#[wasm_bindgen]
+pub fn inspect_wallet_receivers(input: &str) -> Result<String, JsValue> {
+    let now = u64::try_from(handoff::current_time())
+        .ok()
+        .filter(|&ts| ts > 0)
+        .ok_or_else(|| JsValue::from_str("clock unavailable"))?;
+    satspath_core::wallet_inspection::inspect_wallet_receivers(input, now)
+        .map_err(JsValue::from_str)
+}

@@ -49,6 +49,64 @@ separately through [`Bip353Resolver`](bip353_dns_resolution.md#browser-wasm).
 | Payable quote | On-chain BIP-21 preview | Policy-gated multi-rail handoffs |
 | Approval and transparency | Host consumes and verifies separately | Native PaymentIntent and transparency validation |
 
+### Read-only wallet adapter
+
+Build the complete package with `node crates/satspath-wasm/scripts/build-package.mjs pkg/release`.
+Install the local tarball built with `npm pack ./pkg/release`. The standalone
+`wasm-pack` command above only generates the base module.
+
+```typescript
+import * as sdk from "@satspath/wasm/signed-profile";
+import { createWalletAdapter, arkadeReaders, blinkReader } from "@satspath/wasm/wallet";
+import type { ArkadeWalletLike } from "@satspath/wasm/wallet";
+
+await sdk.default();
+const adapter = createWalletAdapter(sdk);
+
+export function inspectReceiveMethods(
+  wallet: ArkadeWalletLike,
+  readArkdInfo: () => Promise<unknown>,
+  blinkAddress: string,
+  readMetadata: (url: string) => Promise<unknown>,
+  invoice?: string,
+) {
+  return adapter.inspect({
+    network: "mainnet",
+    amountSats: 1000,
+    ...arkadeReaders(wallet, readArkdInfo),
+    lightning: blinkReader(blinkAddress, readMetadata, invoice ? { invoice } : {}),
+  });
+}
+```
+
+Pass an initialized wallet that exposes `getBoardingAddress()` and `getAddress()`.
+For a different wallet, supply one or more readers directly, for example
+`onchain: () => receiveAddress`. Inspecting a single rail works too.
+Return parsed JSON from the configured operator's `/v1/info` and the exact
+Blink metadata URL passed to the reader. The host controls transport, permissions,
+response limits and retries. Use HTTPS, omit credentials and refuse redirects.
+Cached responses work offline. Never pass a signer or seed to a reader.
+
+Inspection checks address encoding, network, Ark operator agreement and amount
+bounds. An optional existing BOLT11 invoice must match the metadata hash,
+amount and network, verify its signature and have at least 60 seconds left.
+The adapter never calls the invoice callback during inspection. To compare
+independent keys, pass an x-only `operatorPin` as the third Arkade argument
+or a compressed `receiverPin` alongside the invoice. No key is learned from
+the result. `canPay` and `ownershipVerified` always remain false.
+
+Use `adapter.prepare` separately for a verified handoff. On-chain accepts
+DNSSEC or a signed profile with an independent identity pin. Lightning needs
+an ownership proof, independent identity and receiver pins and explicit
+`requestInvoice: true`. This operation can request an invoice. The Ark
+handoff is limited to test networks. In all cases the wallet owns the
+confirmation UI, revalidation, signing and broadcast.
+
+Native Rust wallets can call `satspath_sdk::inspect_wallet_receivers(json, now)`
+with Unix seconds and the same JSON fields, replacing each reader with its
+returned value. See the [receiver fixtures](../crates/satspath-core/tests/wallet_inspection.rs)
+and the [packaged adapter test](../crates/satspath-wasm/tests/wallet-adapter.mjs).
+
 ### Verify the npm release after publication
 
 Once npm serves the package, dispatch **Verify published npm WASM SDK** with

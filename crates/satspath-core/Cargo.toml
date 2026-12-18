@@ -68,6 +68,7 @@ idna = "1.1.0"
 getrandom = { version = "0.2", features = ["js"] }
 
 [dev-dependencies]
+lightning-invoice = { workspace = true }
 tempfile = "3"
 tokio = { workspace = true }
 mockito = "1"

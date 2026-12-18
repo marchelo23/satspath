@@ -54,6 +54,28 @@ can share public data with approval. A compatible ownership proof would
 also need to bind the wallet signer to the actual contract and destination.
 Treat both addresses as unverified until those checks are supported.
 
+### Inspect receive methods before publishing
+
+The [wallet adapter](SDK_QUICKSTART.md#read-only-wallet-adapter) runs a separate
+mainnet check with one or more public receive methods. It accepts the
+[Arkade wallet readers](https://arkade-os.github.io/ts-sdk/classes/Wallet.html)
+and raw operator discovery data. The result reports whether the operator
+in the address matches discovery and whether an independent pin was supplied.
+
+For a Blink address, the only accepted callback is
+`https://lnurl.blink.sv/lnurlp/blink.sv/<user>/invoice`. The identifier
+in the LNURL metadata must match the address. Passing an existing invoice
+checks its signature, network, amount, remaining lifetime and commitment
+to the exact metadata string. Inspection never requests a new invoice.
+An independently pinned invoice key can establish which node signed it.
+The account holder still needs the provider's ownership challenge to bind
+the Lightning Address to a signed SatsPath profile.
+
+The result contains only check outcomes, network and amount. It is safe to
+display as a diagnostic. It always returns `canPay: false` and
+`ownershipVerified: false`. Only proceed to the payer rehearsal once the
+receiver can satisfy all proofs for the selected methods.
+
 ## Pilot order
 
 Start with the on-chain method to check the alias, signed profile and amount

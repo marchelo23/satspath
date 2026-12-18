@@ -312,6 +312,34 @@ pub fn bolt11_bound(
     Ok(expiry)
 }
 
+/// Verify a BOLT11 invoice against LNURL-pay terms, optional receiver key, and metadata hash.
+pub fn bolt11_lnurl(
+    value: &str,
+    sats: u64,
+    network: Network,
+    now: u64,
+    receiver: Option<bitcoin::secp256k1::PublicKey>,
+    metadata: &str,
+) -> Result<u64, String> {
+    use bitcoin::hashes::Hash;
+
+    amount(sats)?;
+    if value.is_empty() || value.len() > 4_096 || !value.is_ascii() || value.trim() != value {
+        return Err("invalid BOLT11 payload".into());
+    }
+    let invoice = Bolt11Invoice::from_str(value).map_err(|e| e.to_string())?;
+    let expiry = verify_bolt11_terms(&invoice, sats, network, now)?;
+    if receiver.is_some_and(|key| invoice.recover_payee_pub_key() != key) {
+        return Err("invoice receiver key mismatch".into());
+    }
+    let expected_hash = bitcoin::hashes::sha256::Hash::hash(metadata.as_bytes());
+    match invoice.description() {
+        lightning_invoice::Bolt11InvoiceDescription::Hash(hash) if hash.0 == expected_hash => {}
+        _ => return Err("invoice description hash mismatch".into()),
+    }
+    Ok(expiry)
+}
+
 /// Enforce the minimum remaining lifetime at the time of payment handoff.
 pub fn bolt11_handoff_expiry(invoice: &Bolt11Invoice, now: u64) -> Result<u64, String> {
     let expiry = invoice
