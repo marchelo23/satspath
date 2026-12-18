@@ -14,6 +14,7 @@ const ownerMutations = [
   ['POST', '/v1/onboarding/challenge'], ['POST', '/v1/onboarding/verify'],
   ['POST', '/v1/profile/methods/proof'],
   ['PUT', '/v1/profile'], ['POST', '/v1/profile/methods'],
+  ['POST', '/v1/claimed/profile/methods'], ['POST', '/v1/claimed/profile/methods/proof'],
   ['POST', '/v1/profile/rotate-key'], ['POST', '/v1/broadcast'],
   ['POST', '/v1/p2p/resolve'], ['POST', '/v1/invites/notifications/id/read'],
 ];
@@ -290,4 +291,135 @@ test('method check does not activate and edits invalidate the checked proof', as
   await activate.click();
   assert.deepEqual(requests.map(r => r.verify_only), [true, true, false]);
   assert.equal(activate.disabled, true);
+});
+
+test('claimed edits use distinct route with no fallback and verify status and alias', async () => {
+  const html = await readFile(new URL('../src/index.html', import.meta.url), 'utf8');
+  const controls = new Map();
+  const $ = id => {
+    if (!controls.has(id)) controls.set(id, {
+      value: '', checked: false, disabled: false, textContent: '', innerHTML: '',
+      addEventListener(type, handler) { this[type] = handler; },
+    });
+    return controls.get(id);
+  };
+  const calls = [];
+  let nextWriteResponse;
+  const apiFetch = async (path, options = {}) => {
+    calls.push({ path, method: options.method ?? 'GET', body: options.body ? JSON.parse(options.body) : undefined });
+    if (path === '/v1/profile' && !options.method) {
+      return { ok: true, status: 200, json: async () => ({ wallet: { alias: 'operator@example.com' } }) };
+    }
+    return nextWriteResponse;
+  };
+  const state = html.slice(html.indexOf('  let verifiedMethodProof'), html.indexOf('  let paymentRequests;'));
+  const saveBlock = html.slice(html.indexOf('  let pendingDomainRegistration = null;'), html.indexOf('  const invalidateProofCheck ='));
+  const mount = new Function('$', 'apiFetch', 'hide', 'show', 'esc', state + saveBlock);
+  mount($, apiFetch, () => {}, () => {}, String);
+
+  $('p-claimed').checked = true;
+  $('p-alias').value = 'Alice@Example.com';
+  $('p-ln').value = 'alice@ln.example';
+
+  // Old daemon 404 must fail without falling back to /v1/profile/methods or /v1/profile.
+  nextWriteResponse = { ok: false, status: 404, json: async () => ({ error: 'endpoint not found' }) };
+  await $('p-save').click();
+  assert.deepEqual(calls.map(c => `${c.method} ${c.path}`), ['GET /v1/profile', 'POST /v1/claimed/profile/methods']);
+  assert.match($('p-err').textContent, /endpoint not found/);
+  assert.equal($('p-ln').value, 'alice@ln.example');
+
+  // Non-ok status without JSON error field must still fail.
+  calls.length = 0;
+  nextWriteResponse = { ok: false, status: 500, json: async () => ({}) };
+  await $('p-save').click();
+  assert.deepEqual(calls.map(c => `${c.method} ${c.path}`), ['GET /v1/profile', 'POST /v1/claimed/profile/methods']);
+  assert.match($('p-err').textContent, /500/);
+  assert.equal($('p-ln').value, 'alice@ln.example');
+
+  // Mismatched wallet alias in response must fail and preserve inputs.
+  calls.length = 0;
+  nextWriteResponse = { ok: true, status: 200, json: async () => ({ wallet: { alias: 'operator@example.com' } }) };
+  await $('p-save').click();
+  assert.match($('p-err').textContent, /alias/i);
+  assert.equal($('p-ln').value, 'alice@ln.example');
+
+  // Matching canonical wallet alias succeeds and clears destination inputs.
+  calls.length = 0;
+  nextWriteResponse = { ok: true, status: 200, json: async () => ({ wallet: { alias: 'alice@example.com' } }) };
+  await $('p-save').click();
+  assert.deepEqual(calls.map(c => `${c.method} ${c.path}`), ['GET /v1/profile', 'POST /v1/claimed/profile/methods']);
+  assert.equal(calls[1].body.alias, 'Alice@Example.com');
+  assert.equal(calls[1].body.lightning_address, 'alice@ln.example');
+  assert.equal($('p-ln').value, '');
+
+  // Operator edit also checks returned wallet alias.
+  calls.length = 0;
+  $('p-claimed').checked = false;
+  $('p-alias').value = '';
+  $('p-ln').value = 'op@ln.example';
+  nextWriteResponse = { ok: true, status: 200, json: async () => ({ wallet: { alias: 'wrong@example.com' } }) };
+  await $('p-save').click();
+  assert.deepEqual(calls.map(c => `${c.method} ${c.path}`), ['GET /v1/profile', 'PUT /v1/profile']);
+  assert.match($('p-err').textContent, /alias/i);
+  assert.equal($('p-ln').value, 'op@ln.example');
+});
+
+test('claimed proof verify and activate use distinct route with no fallback', async () => {
+  const html = await readFile(new URL('../src/index.html', import.meta.url), 'utf8');
+  const controls = new Map();
+  const $ = id => {
+    if (!controls.has(id)) controls.set(id, {
+      value: '', checked: false, disabled: true, textContent: '',
+      addEventListener(type, handler) { this[type] = handler; },
+    });
+    return controls.get(id);
+  };
+  const calls = [];
+  let nextResponse;
+  const apiFetch = async (path, options) => {
+    const body = JSON.parse(options.body);
+    calls.push({ path, method: options.method, body });
+    return nextResponse;
+  };
+  const state = html.slice(html.indexOf('  let verifiedMethodProof'), html.indexOf('  let paymentRequests;'));
+  const handlers = html.slice(html.indexOf('  const invalidateProofCheck ='), html.indexOf('  $("p-broadcast").addEventListener'));
+  const mount = new Function('$', 'apiFetch', 'hide', 'show', 'window', state + handlers);
+  mount($, apiFetch, () => {}, () => {}, { confirm: () => true });
+
+  $('p-claimed').checked = true;
+  $('p-alias').value = 'alice@example.com';
+  $('p-proof-json').value = JSON.stringify({ method_descriptor: 'onchain:example', status: { status: 'Verified' } });
+
+  // Old daemon 404 must fail without falling back to /v1/profile/methods/proof.
+  nextResponse = { ok: false, status: 404, json: async () => ({ error: 'endpoint not found' }) };
+  await $('p-proof-verify').click();
+  assert.deepEqual(calls.map(c => c.path), ['/v1/claimed/profile/methods/proof']);
+  assert.equal($('p-proof-activate').disabled, true);
+  assert.match($('p-proof-err').textContent, /endpoint not found/);
+
+  // Verify succeeds on /v1/claimed/profile/methods/proof.
+  calls.length = 0;
+  nextResponse = { ok: true, status: 200, json: async () => ({ verified: true, activated: false }) };
+  await $('p-proof-verify').click();
+  assert.deepEqual(calls.map(c => c.path), ['/v1/claimed/profile/methods/proof']);
+  assert.equal(calls[0].body.alias, 'alice@example.com');
+  assert.equal(calls[0].body.verify_only, true);
+  assert.equal($('p-proof-activate').disabled, false);
+
+  // Activate rejects mismatched wallet alias.
+  calls.length = 0;
+  nextResponse = { ok: true, status: 200, json: async () => ({ signed_profile: {}, wallet: { alias: 'operator@example.com' } }) };
+  await $('p-proof-activate').click();
+  assert.deepEqual(calls.map(c => c.path), ['/v1/claimed/profile/methods/proof']);
+  assert.equal(calls[0].body.alias, 'alice@example.com');
+  assert.equal(calls[0].body.verify_only, false);
+  assert.match($('p-proof-err').textContent, /alias/i);
+
+  // Activate succeeds when returned wallet alias matches.
+  calls.length = 0;
+  nextResponse = { ok: true, status: 200, json: async () => ({ signed_profile: {}, wallet: { alias: 'alice@example.com' } }) };
+  await $('p-proof-activate').click();
+  assert.deepEqual(calls.map(c => c.path), ['/v1/claimed/profile/methods/proof']);
+  assert.match($('p-proof-msg').textContent, /activated/);
+  assert.equal($('p-proof-activate').disabled, true);
 });

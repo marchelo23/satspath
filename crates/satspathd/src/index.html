@@ -1267,14 +1267,19 @@
       
       if (hasMethods || remove_methods.length > 0) {
         const r = claimed
-          ? await apiFetch("/v1/profile/methods", {
+          ? await apiFetch("/v1/claimed/profile/methods", {
               method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({ ...payload, alias })
             })
           : await apiFetch("/v1/profile", {
               method: "PUT", headers: {"content-type": "application/json"}, body: JSON.stringify(payload)
             });
-        const d = await r.json();
-        if (d.error) throw new Error(d.error);
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || d.error) throw new Error(d.error || `Profile update failed (HTTP ${r.status}).`);
+        const expectedAlias = claimed ? alias : current.wallet.alias;
+        const returnedAlias = typeof d.wallet?.alias === "string" ? d.wallet.alias.trim() : "";
+        if (!returnedAlias || returnedAlias.toLowerCase() !== expectedAlias.toLowerCase()) {
+          throw new Error("Updated profile response alias did not match the requested target.");
+        }
         clearProfileDestinationInputs();
         $("p-remove-ln").checked = false;
         $("p-remove-onchain").checked = false;
@@ -1350,10 +1355,11 @@
       const verification = parseMethodVerification(raw);
       const { claimed, alias } = currentProofTarget();
       if (claimed && !alias) throw new Error("Enter an alias.");
-      const r = await apiFetch("/v1/profile/methods/proof", {
+      const proofPath = claimed ? "/v1/claimed/profile/methods/proof" : "/v1/profile/methods/proof";
+      const r = await apiFetch(proofPath, {
         method: "POST",
         headers: {"content-type": "application/json"},
-        body: JSON.stringify(alias ? { verification, verify_only: true, alias } : { verification, verify_only: true })
+        body: JSON.stringify(claimed ? { verification, verify_only: true, alias } : { verification, verify_only: true })
       });
       const d = await r.json().catch(() => ({}));
       if (gen !== proofRequestGeneration || $("p-proof-json").value.trim() !== raw) return;
@@ -1391,7 +1397,7 @@
       show(err);
       return;
     }
-    const { raw, verification, descriptor, alias } = verifiedMethodProof;
+    const { raw, verification, descriptor, claimed, alias } = verifiedMethodProof;
     if (!window.confirm(`Activate verified method ${descriptor}?`)) return;
     if (!matchesVerifiedProof($("p-proof-json").value.trim())) {
       clearVerifiedMethodProof();
@@ -1402,15 +1408,22 @@
     verifyBtn.disabled = true;
     activateBtn.disabled = true;
     try {
-      const r = await apiFetch("/v1/profile/methods/proof", {
+      const proofPath = claimed ? "/v1/claimed/profile/methods/proof" : "/v1/profile/methods/proof";
+      const r = await apiFetch(proofPath, {
         method: "POST",
         headers: {"content-type": "application/json"},
-        body: JSON.stringify({ verification, verify_only: false, alias })
+        body: JSON.stringify(claimed ? { verification, verify_only: false, alias } : { verification, verify_only: false })
       });
       const d = await r.json().catch(() => ({}));
       if (gen !== proofRequestGeneration) return;
       if (!r.ok) throw new Error(d.error || `Method activation failed (HTTP ${r.status}).`);
       if (!d.signed_profile) throw new Error("Activation response missing signed_profile.");
+      if (claimed) {
+        const returnedAlias = typeof d.wallet?.alias === "string" ? d.wallet.alias.trim() : "";
+        if (!returnedAlias || returnedAlias.toLowerCase() !== alias.toLowerCase()) {
+          throw new Error("Activated profile response alias did not match the requested target.");
+        }
+      }
       clearVerifiedMethodProof();
       msg.textContent = `Method ${descriptor} activated and profile signed.`;
       show(msg);

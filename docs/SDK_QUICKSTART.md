@@ -388,8 +388,11 @@ and profile.
 The signed-profile browser build also exposes
 `ChainResolver.prepare_lightning_handoff_async(request, identityPin, receiverPin)`.
 The profile, ownership and LNURL endpoints require CORS. The invoice callback
-uses the same HTTPS origin as the Lightning Address metadata. Rust and WASM
-apply the same proof and signed BOLT11 checks.
+uses the same HTTPS origin as the Lightning Address metadata, except on mainnet
+for `<user>@blink.sv` where the callback must be
+`https://lnurl.blink.sv/lnurlp/blink.sv/<user>/invoice` (with a matching
+`text/identifier` metadata entry and a 1-64 character ASCII alphanumeric, `_`,
+or `-` username). Rust and WASM apply the same proof and signed BOLT11 checks.
 
 ```typescript
 import init, {

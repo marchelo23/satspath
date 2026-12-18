@@ -74,6 +74,8 @@ pub(crate) fn route_template(path: &str) -> &'static str {
         "/v1/profile/recover" => "/v1/profile/recover",
         "/v1/profile/methods" => "/v1/profile/methods",
         "/v1/profile/methods/proof" => "/v1/profile/methods/proof",
+        "/v1/claimed/profile/methods" => "/v1/claimed/profile/methods",
+        "/v1/claimed/profile/methods/proof" => "/v1/claimed/profile/methods/proof",
         "/v1/onboarding/challenge" => "/v1/onboarding/challenge",
         "/v1/onboarding/verify" => "/v1/onboarding/verify",
         "/v1/resolve" => "/v1/resolve",
@@ -114,6 +116,13 @@ fn payment_request_result<T: serde::Serialize>(
         Ok(value) => json_response(StatusCode(200), &value),
         Err(error) => json_error(StatusCode(400), anyhow::anyhow!("{error:#}")),
     }
+}
+
+fn require_nonempty_alias(alias: Option<&str>) -> Result<()> {
+    if alias.map(str::trim).filter(|a| !a.is_empty()).is_none() {
+        anyhow::bail!("claimed profile route requires a non-empty alias");
+    }
+    Ok(())
 }
 
 pub(crate) fn method_label(m: &Method) -> &'static str {
@@ -646,39 +655,58 @@ pub(crate) async fn handle_request(mut request: Request, state: &AppState) -> Re
                 Err(e) => read_error_with_status(StatusCode(400), e),
             }
         }
-        (Method::Post, "/v1/profile/methods") => {
+        (Method::Post, "/v1/profile/methods")
+        | (Method::Post, "/v1/claimed/profile/methods") => {
+            let require_alias = path == "/v1/claimed/profile/methods";
             let _guard = state.mutation_lock.lock().await;
-            match read_json::<ProfileUpdateRequest>(&mut request, state)
-                .and_then(|body| update_profile_methods(state, body))
-            {
+            match read_json::<ProfileUpdateRequest>(&mut request, state).and_then(|body| {
+                if require_alias {
+                    require_nonempty_alias(body.alias.as_deref())?;
+                }
+                update_profile_methods(state, body)
+            }) {
                 Ok(resp) => json_response(StatusCode(200), &resp),
                 Err(e) => read_error_with_status(StatusCode(400), e),
             }
         }
-        (Method::Post, "/v1/profile/methods/proof") => {
+        (Method::Post, "/v1/profile/methods/proof")
+        | (Method::Post, "/v1/claimed/profile/methods/proof") => {
+            let require_alias = path == "/v1/claimed/profile/methods/proof";
             match read_json::<MethodProofRequest>(&mut request, state) {
-                Ok(body) => match fetch_lightning_method_proof_page(state, &body).await {
-                    Ok(page) => {
-                        let verify_only = body.verify_only;
-                        let _guard = state.mutation_lock.lock().await;
-                        let result = match page.as_deref() {
-                            Some(page) => attach_method_proof_with_page(state, body, Some(page)),
-                            None => attach_method_proof(state, body),
-                        };
-                        match result {
-                            Ok(_resp) if verify_only => json_response(
-                                StatusCode(200),
-                                &serde_json::json!({
-                                    "verified": true,
-                                    "activated": false,
-                                }),
-                            ),
-                            Ok(resp) => json_response(StatusCode(200), &resp),
+                Ok(body) => {
+                    let alias_check = if require_alias {
+                        require_nonempty_alias(body.alias.as_deref())
+                    } else {
+                        Ok(())
+                    };
+                    match alias_check {
+                        Err(error) => json_error(StatusCode(400), error),
+                        Ok(()) => match fetch_lightning_method_proof_page(state, &body).await {
+                            Ok(page) => {
+                                let verify_only = body.verify_only;
+                                let _guard = state.mutation_lock.lock().await;
+                                let result = match page.as_deref() {
+                                    Some(page) => {
+                                        attach_method_proof_with_page(state, body, Some(page))
+                                    }
+                                    None => attach_method_proof(state, body),
+                                };
+                                match result {
+                                    Ok(_resp) if verify_only => json_response(
+                                        StatusCode(200),
+                                        &serde_json::json!({
+                                            "verified": true,
+                                            "activated": false,
+                                        }),
+                                    ),
+                                    Ok(resp) => json_response(StatusCode(200), &resp),
+                                    Err(error) => json_error(StatusCode(400), error),
+                                }
+                            }
                             Err(error) => json_error(StatusCode(400), error),
-                        }
+                        },
                     }
-                    Err(error) => json_error(StatusCode(400), error),
-                },
+                }
                 Err(error) => handle_read_error(error),
             }
         }
@@ -833,12 +861,14 @@ pub(crate) async fn handle_request(mut request: Request, state: &AppState) -> Re
 
 #[cfg(test)]
 mod tests {
-    use super::route_template;
+    use super::{require_nonempty_alias, route_template};
 
     #[test]
     fn templates_cover_dispatched_routes_without_identifier_labels() {
         for path in [
             "/v1/profile/rotate-key",
+            "/v1/claimed/profile/methods",
+            "/v1/claimed/profile/methods/proof",
             "/v1/resolve",
             "/v1/preview",
             "/v1/transparency/anchors",
@@ -852,5 +882,13 @@ mod tests {
         }
         assert_eq!(route_template("/v1/profile/rotate"), "other");
         assert_eq!(route_template("/unknown"), "other");
+    }
+
+    #[test]
+    fn claimed_routes_require_nonempty_alias() {
+        assert!(require_nonempty_alias(None).is_err());
+        assert!(require_nonempty_alias(Some("")).is_err());
+        assert!(require_nonempty_alias(Some("   ")).is_err());
+        assert!(require_nonempty_alias(Some("alice@example.com")).is_ok());
     }
 }
