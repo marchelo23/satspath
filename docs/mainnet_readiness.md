@@ -1,5 +1,8 @@
 # Mainnet readiness regressions
 
+For an opt-in check against an actual recipient, see the
+[mainnet preflight plan](mainnet_preflight.md).
+
 These checks cover discovery, validation, and the handoff to a wallet. They use
 ephemeral DNS signing keys, loopback services, and regtest funds. Mainnet
 addresses and signed invoices in the fixtures are inputs to validators.

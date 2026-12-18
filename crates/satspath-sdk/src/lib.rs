@@ -1,6 +1,15 @@
 //! Native SatsPath public payment resolution and handoff APIs.
+//!
+//! The native preflight prepares payment instructions for review in the host wallet.
+//! Mainnet preflight resolution can return partial responses, so the host must
+//! inspect both candidates and rejected entries, recheck expiry timestamps, and
+//! obtain fee estimates plus explicit user approval before any payment.
+//! Enabling Lightning selection may also request an unpaid invoice over the
+//! network, while on-chain-only preflight avoids any Lightning network traffic.
 
-pub use satspath_core::{Bip353Resolution, BitcoinNetwork, PaymentMethod, SatsPathError};
+pub use satspath_core::{
+    Bip353Resolution, Bip353Resolver, BitcoinNetwork, PaymentMethod, SatsPathError,
+};
 pub use satspath_router::{
     direct_fees::{select_lowest_direct_fee, DirectFeeQuote, DirectFeeRequest, DirectFeeSelection},
     handoff::validate_payload,

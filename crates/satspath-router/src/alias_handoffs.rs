@@ -132,22 +132,176 @@ fn record(bundle: &mut ResolvedHandoffs, result: Result<ResolvedHandoff>) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArkDiscoveryPolicy {
+    /// Normal handoff preparation keeps direct Ark restricted to test networks.
+    TestnetOnly,
+    /// Explicit read-only mainnet preflight uses GET /v1/info with execution disabled.
+    MainnetReadOnlyPreview,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DiscoveryOptions<'a> {
+    policy: ArkDiscoveryPolicy,
+    #[cfg(test)]
+    ark_endpoint_override: Option<&'a str>,
+    #[cfg(not(test))]
+    _marker: std::marker::PhantomData<&'a ()>,
+}
+
+impl DiscoveryOptions<'static> {
+    const TESTNET_ONLY: Self = Self {
+        policy: ArkDiscoveryPolicy::TestnetOnly,
+        #[cfg(test)]
+        ark_endpoint_override: None,
+        #[cfg(not(test))]
+        _marker: std::marker::PhantomData,
+    };
+
+    const MAINNET_PREVIEW: Self = Self {
+        policy: ArkDiscoveryPolicy::MainnetReadOnlyPreview,
+        #[cfg(test)]
+        ark_endpoint_override: None,
+        #[cfg(not(test))]
+        _marker: std::marker::PhantomData,
+    };
+}
+
+#[cfg(test)]
+impl<'a> DiscoveryOptions<'a> {
+    fn with_ark_endpoint(policy: ArkDiscoveryPolicy, endpoint: &'a str) -> Self {
+        Self {
+            policy,
+            ark_endpoint_override: Some(endpoint),
+        }
+    }
+}
+
+fn validate_ark_origin(origin: &str) -> Result<()> {
+    ensure!(
+        origin == origin.trim() && !origin.is_empty(),
+        "sender Ark ASP must be a plain HTTPS origin"
+    );
+    satspath_core::ark::validate_ark_server_url(origin)?;
+    satspath_core::ssrf::validate_url(origin, false)
+        .map_err(|e| anyhow::anyhow!("blocked sender Ark ASP origin: {e}"))?;
+    let parsed = url::Url::parse(origin).context("invalid sender Ark ASP origin")?;
+    ensure!(
+        parsed.scheme() == "https"
+            && parsed.host_str().is_some()
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.query().is_none()
+            && parsed.fragment().is_none()
+            && parsed.path() == "/"
+            && !origin.ends_with('/'),
+        "sender Ark ASP must be a plain HTTPS origin without path, query, fragment, or credentials"
+    );
+    Ok(())
+}
+
+fn validate_mainnet_preflight(request: &AliasHandoffRequest<'_>) -> Result<()> {
+    let (_, _, ark_network) = request.validate()?;
+    ensure!(
+        ark_network == ArkNetwork::Bitcoin && matches!(request.network, "bitcoin" | "mainnet"),
+        "mainnet preflight requires explicit mainnet network (\"mainnet\" or \"bitcoin\")"
+    );
+    ensure!(
+        request.sender.has_onchain
+            || request.sender.has_lightning
+            || request.sender.ark_server.is_some(),
+        "mainnet preflight requires at least one selected rail"
+    );
+    if let Some(origin) = request.sender.ark_server.as_deref() {
+        ensure!(
+            request.sender_ark_operator.is_some(),
+            "sender Ark capability requires its ASP origin and operator key"
+        );
+        validate_ark_origin(origin)?;
+    }
+    Ok(())
+}
+
+fn retain_fresh_candidates_at(
+    request: &AliasHandoffRequest<'_>,
+    bundle: &mut ResolvedHandoffs,
+    as_of: u64,
+) {
+    let candidates = std::mem::take(&mut bundle.candidates);
+    for item in candidates {
+        let check = match &item.handoff {
+            QuoteResponse::Ok {
+                selected_method,
+                qr,
+                ..
+            } => {
+                let rail = method_rail(selected_method).as_str();
+                (if item.expires_at.is_some_and(|expiry| expiry <= as_of) {
+                    Err(anyhow::anyhow!(
+                        "alias or method evidence expired during handoff preparation"
+                    ))
+                } else {
+                    validate_payload_at(
+                        selected_method,
+                        qr,
+                        request.network,
+                        Some(request.amount_sats),
+                        as_of,
+                    )
+                })
+                .with_context(|| rail.to_string())
+            }
+            _ => Err(anyhow::anyhow!("unexpected non-ok handoff candidate")),
+        };
+        match check {
+            Ok(()) => bundle.candidates.push(item),
+            Err(error) => bundle.rejected.push(format!("{error:#}")),
+        }
+    }
+}
+
 async fn discover_ark(
     request: &AliasHandoffRequest<'_>,
     origin: &str,
     network: ArkNetwork,
+    options: DiscoveryOptions<'_>,
 ) -> Result<(ArkAspDiscovery, PublicKey)> {
+    let Some(sender_origin) = request.sender.ark_server.as_deref() else {
+        anyhow::bail!("sender has no configured Ark ASP origin");
+    };
     ensure!(
-        network != ArkNetwork::Bitcoin,
-        "direct Ark handoffs require a test network"
-    );
-    ensure!(
-        request.sender.ark_server.as_deref() == Some(origin),
+        sender_origin == origin,
         "sender and receiver use different ASP origins"
     );
-    let discovery = LiveArkAspClient::new(origin, network)
-        .get_asp_discovery()
-        .await?;
+    match options.policy {
+        ArkDiscoveryPolicy::TestnetOnly => {
+            ensure!(
+                network != ArkNetwork::Bitcoin,
+                "direct Ark handoffs require a test network"
+            );
+        }
+        ArkDiscoveryPolicy::MainnetReadOnlyPreview => {
+            ensure!(
+                network == ArkNetwork::Bitcoin,
+                "mainnet preview discovery requires mainnet"
+            );
+            validate_ark_origin(sender_origin)?;
+        }
+    }
+    #[cfg(test)]
+    let client = match options.ark_endpoint_override {
+        Some(endpoint) => LiveArkAspClient::new_for_test(endpoint, network),
+        None => LiveArkAspClient::new(sender_origin, network),
+    };
+    #[cfg(not(test))]
+    let client = LiveArkAspClient::new(sender_origin, network);
+
+    let discovery = match options.policy {
+        ArkDiscoveryPolicy::TestnetOnly => client.get_asp_discovery().await?,
+        ArkDiscoveryPolicy::MainnetReadOnlyPreview => {
+            client.get_mainnet_preview_discovery().await?
+        }
+    };
     let key = discovery.info().pubkey.parse::<PublicKey>()?;
     ensure!(
         Some(key.x_only_public_key().0) == request.sender_ark_operator,
@@ -227,7 +381,8 @@ async fn prepare_dns_handoffs(
             }),
     ) {
         let result = async {
-            let (discovery, pin) = discover_ark(request, origin, ark_network).await?;
+            let (discovery, pin) =
+                discover_ark(request, origin, ark_network, DiscoveryOptions::TESTNET_ONLY).await?;
             let payload = ark_handoff_from_bip353(
                 resolution,
                 request.amount_sats,
@@ -294,6 +449,27 @@ pub async fn resolve_signed_dns_handoffs(
     .await
 }
 
+/// Prepare read-only mainnet dry-run handoffs for 1 to 3 selected direct rails
+/// from a DNSSEC-authenticated signed profile. Never enables execution or swaps.
+pub async fn resolve_mainnet_preflight(
+    resolver: &Bip353Resolver,
+    request: &AliasHandoffRequest<'_>,
+) -> Result<ResolvedHandoffs> {
+    validate_mainnet_preflight(request)?;
+    let (signed, dns_expiry) = resolver
+        .resolve_profile_with_dns_expiry(request.recipient)
+        .await?;
+    prepare_profile_handoffs_with_policy(
+        request,
+        &signed,
+        &signed.profile.identity_pubkey,
+        Some(dns_expiry),
+        None,
+        DiscoveryOptions::MAINNET_PREVIEW,
+    )
+    .await
+}
+
 async fn prepare_profile_handoffs(
     request: &AliasHandoffRequest<'_>,
     signed: &SignedPaymentProfile,
@@ -301,7 +477,35 @@ async fn prepare_profile_handoffs(
     dns_expiry: Option<u64>,
     previous: Option<&ResolvedHandoffs>,
 ) -> Result<ResolvedHandoffs> {
+    prepare_profile_handoffs_with_policy(
+        request,
+        signed,
+        identity_pin,
+        dns_expiry,
+        previous,
+        DiscoveryOptions::TESTNET_ONLY,
+    )
+    .await
+}
+
+async fn prepare_profile_handoffs_with_policy(
+    request: &AliasHandoffRequest<'_>,
+    signed: &SignedPaymentProfile,
+    identity_pin: &str,
+    dns_expiry: Option<u64>,
+    previous: Option<&ResolvedHandoffs>,
+    options: DiscoveryOptions<'_>,
+) -> Result<ResolvedHandoffs> {
     let (_, _, ark_network) = request.validate()?;
+    let mainnet_preview = options.policy == ArkDiscoveryPolicy::MainnetReadOnlyPreview;
+    if mainnet_preview {
+        validate_mainnet_preflight(request)?;
+    }
+    let sender_requested_rail = |rail: PaymentRail| match rail {
+        PaymentRail::Onchain => request.sender.has_onchain,
+        PaymentRail::Lightning => request.sender.has_lightning,
+        PaymentRail::Ark => request.sender.ark_server.is_some(),
+    };
     let profile = &signed.profile;
     let dns_profile = dns_expiry.is_some();
     ensure!(
@@ -317,7 +521,15 @@ async fn prepare_profile_handoffs(
     ensure!(!profile.revoked, "profile revoked");
     satspath_core::crypto::check_profile_expiry(profile)?;
     satspath_core::validation::validate_public_profile(profile)?;
-    let allowed = verified_method_descriptors(signed).await;
+    let allowed = if mainnet_preview && !request.sender.has_lightning {
+        satspath_core::verify_payment_method_states(profile, chrono::Utc::now().timestamp())
+            .into_iter()
+            .filter(|state| state.verified)
+            .map(|state| state.descriptor)
+            .collect()
+    } else {
+        verified_method_descriptors(signed).await
+    };
     let recipient = QuoteRecipient {
         alias: if dns_profile {
             request.recipient.to_owned()
@@ -342,6 +554,9 @@ async fn prepare_profile_handoffs(
             PaymentRail::Lightning,
             PaymentRail::Ark,
         ] {
+            if mainnet_preview && !sender_requested_rail(rail) {
+                continue;
+            }
             if !profile
                 .methods
                 .iter()
@@ -354,7 +569,11 @@ async fn prepare_profile_handoffs(
         }
     }
     for method in &profile.methods {
-        let rail = method_rail(method).as_str();
+        let rail_kind = method_rail(method);
+        if mainnet_preview && !sender_requested_rail(rail_kind) {
+            continue;
+        }
+        let rail = rail_kind.as_str();
         let descriptor = method.ownership_descriptor();
         if !allowed.contains(&descriptor) {
             if dns_profile {
@@ -367,7 +586,7 @@ async fn prepare_profile_handoffs(
         let mut expires_at = profile
             .expires_at
             .into_iter()
-            .chain(dns_expiry.map(|v| v as i64))
+            .chain(dns_expiry.map(|v| i64::try_from(v).unwrap_or(i64::MAX)))
             .min();
         if let Some(verification) = profile
             .method_verifications
@@ -446,12 +665,17 @@ async fn prepare_profile_handoffs(
             {
                 expires_at = expires_at.into_iter().chain(*method_expiry).min();
                 async {
+                    ensure!(
+                        expires_at.is_none_or(|expiry| expiry > now() as i64),
+                        "alias or method evidence expired during handoff preparation"
+                    );
                     let (_, operator, _) = decode_ark_address(address)?;
                     ensure!(
                         Some(operator) == request.sender_ark_operator,
                         "payer and receiver use different Ark operators"
                     );
-                    let (discovery, _) = discover_ark(request, server, ark_network).await?;
+                    let (discovery, _) =
+                        discover_ark(request, server, ark_network, options).await?;
                     build_qr_payload_with_ark_asp(
                         method,
                         request.amount_sats,
@@ -482,6 +706,9 @@ async fn prepare_profile_handoffs(
                 })
                 .with_context(|| rail.to_string()),
         );
+    }
+    if options.policy == ArkDiscoveryPolicy::MainnetReadOnlyPreview {
+        retain_fresh_candidates_at(request, &mut bundle, now());
     }
     Ok(bundle)
 }
@@ -588,5 +815,21 @@ mod tests {
             .unwrap();
         assert!(wrong_network.candidates.is_empty());
         assert_eq!(wrong_network.rejected.len(), 1);
+        let preview = prepare_profile_handoffs_with_policy(
+            &request,
+            &signed,
+            &pin,
+            Some(dns_expiry),
+            None,
+            DiscoveryOptions::MAINNET_PREVIEW,
+        )
+        .await
+        .unwrap();
+        assert!(preview.candidates.is_empty());
+        assert_eq!(preview.rejected.len(), 1);
+        assert!(preview.rejected[0].starts_with("onchain:"));
     }
 }
+
+#[cfg(test)]
+mod mainnet_tests;

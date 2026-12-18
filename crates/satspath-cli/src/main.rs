@@ -66,7 +66,7 @@ enum Command {
         /// Compressed secp256k1 pubkey that signed the challenge (onchain/ark)
         #[arg(long)]
         pubkey: Option<String>,
-        /// DER signature (hex) over the challenge (onchain/ark)
+        /// 64-byte hex BIP-340 Schnorr signature over SHA-256 of the exact UTF-8 challenge (onchain/ark)
         #[arg(long)]
         signature: Option<String>,
         /// Well-known URL to fetch+verify (domain; auto-derived for Lightning)
@@ -129,6 +129,16 @@ enum Command {
         /// Independently verified compressed identity key for a signed profile.
         #[arg(long)]
         identity_pin: Option<String>,
+    },
+
+    /// Run a mainnet alias preflight against requested rails. Selecting Lightning requests a real BOLT11 invoice without making a payment.
+    MainnetPreflight {
+        /// JSON file containing the payer's supported rails and optional ASP pin.
+        sender: std::path::PathBuf,
+        #[arg(long)]
+        recipient: String,
+        #[arg(long)]
+        amount_sats: u64,
     },
 
     /// Compare fees from the payer for already verified direct handoffs.
@@ -631,6 +641,11 @@ async fn main() -> Result<()> {
             )
             .await?
         }
+        Command::MainnetPreflight {
+            sender,
+            recipient,
+            amount_sats,
+        } => commands::cmd_mainnet_preflight(&sender, &recipient, amount_sats).await?,
         Command::CompareDirectFees {
             input,
             recipient,

@@ -85,8 +85,10 @@ pub fn cmd_prove(alias: &str, method_index: usize) -> Result<()> {
             } else {
                 "ark"
             };
-            println!("Sign EXACTLY this challenge with the key that controls the method");
-            println!("(your wallet's signmessage for on-chain, your Ark tool for Ark):");
+            println!(
+                "Sign SHA-256 of the exact UTF-8 challenge below (no added newline or delimiters)"
+            );
+            println!("with a 64-byte hex BIP-340 Schnorr signature using the key that controls the method:");
             println!();
             println!("----- BEGIN SATSPATH CHALLENGE -----");
             println!("{message}");
@@ -97,7 +99,9 @@ pub fn cmd_prove(alias: &str, method_index: usize) -> Result<()> {
             println!(
                 "    --method-index {method_index} --type {suggested} --issued-at {issued_at} \\"
             );
-            println!("    --pubkey <compressed-pubkey-hex> --signature <der-signature-hex>");
+            println!(
+                "    --pubkey <compressed-pubkey-hex> --signature <bip340-schnorr-64-byte-hex>"
+            );
         }
     }
     Ok(())

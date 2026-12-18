@@ -936,3 +936,124 @@ async fn readiness_ark_discovery_times_out_waiting_for_response() {
         .is_some_and(reqwest::Error::is_timeout)));
     responder.abort();
 }
+
+#[tokio::test]
+async fn mainnet_preview_discovery_reads_bitcoin_info_without_enabling_execution() {
+    for advertised in ["bitcoin", "mainnet"] {
+        let mut server = mockito::Server::new_async().await;
+        let mut wire = arkd_info();
+        wire["network"] = serde_json::json!(advertised);
+        wire["vtxoMinAmount"] = serde_json::json!("1000");
+        wire["vtxoMaxAmount"] = serde_json::json!("50000");
+        let get_mock = server
+            .mock("GET", "/v1/info")
+            .with_status(200)
+            .with_body(wire.to_string())
+            .expect(3)
+            .create_async()
+            .await;
+        let post_mock = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+
+        let client = LiveArkAspClient::new_for_test(server.url(), ArkNetwork::Bitcoin);
+        let discovery = client.get_mainnet_preview_discovery().await.unwrap();
+        assert_eq!(discovery.info().pubkey, ASP_PUBKEY);
+        assert_eq!(discovery.info().network, advertised);
+        assert!(discovery.validate_vtxo_amount(1_000).is_ok());
+        assert!(discovery.validate_vtxo_amount(999).is_err());
+        assert!(discovery.validate_vtxo_amount(50_001).is_err());
+
+        // Normal discovery and submission network validation still refuse mainnet on the same client.
+        assert!(client
+            .get_asp_discovery()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("explicit opt-in"));
+        assert!(client
+            .get_asp_info()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("explicit opt-in"));
+        assert!(client
+            .validate_network(discovery.info())
+            .unwrap_err()
+            .to_string()
+            .contains("explicit opt-in"));
+        assert!(client
+            .submit_settlement_handoff(
+                discovery.info(),
+                &sample_oor(&server.url()),
+                &wallet_transaction(),
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("explicit opt-in"));
+
+        get_mock.assert_async().await;
+        post_mock.assert_async().await;
+    }
+
+    // Mismatched advertised network is rejected.
+    for advertised in ["signet", "testnet", "regtest", "mutinynet"] {
+        let mut server = mockito::Server::new_async().await;
+        let mut wire = arkd_info();
+        wire["network"] = serde_json::json!(advertised);
+        let mock = server
+            .mock("GET", "/v1/info")
+            .with_status(200)
+            .with_body(wire.to_string())
+            .expect(1)
+            .create_async()
+            .await;
+        let client = LiveArkAspClient::new_for_test(server.url(), ArkNetwork::Bitcoin);
+        assert!(client
+            .get_mainnet_preview_discovery()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("network"));
+        mock.assert_async().await;
+    }
+
+    // Non-Bitcoin client and non-test loopback constructor fail closed before making requests.
+    let mut server = mockito::Server::new_async().await;
+    let no_http = server
+        .mock("GET", "/v1/info")
+        .expect(0)
+        .create_async()
+        .await;
+    let signet_client = LiveArkAspClient::new_for_test(server.url(), ArkNetwork::Signet);
+    assert!(signet_client.get_mainnet_preview_discovery().await.is_err());
+    let production_client = LiveArkAspClient::new(server.url(), ArkNetwork::Bitcoin);
+    assert!(production_client
+        .get_mainnet_preview_discovery()
+        .await
+        .is_err());
+    no_http.assert_async().await;
+}
+
+#[tokio::test]
+#[ignore = "requires HTTPS access to the public Arkade mainnet ASP"]
+async fn public_mainnet_preview_discovery() -> Result<()> {
+    let client = LiveArkAspClient::new("https://arkade.computer", ArkNetwork::Bitcoin);
+    let discovery = client.get_mainnet_preview_discovery().await?;
+
+    assert_eq!(
+        ArkNetwork::from_asp_name(&discovery.info().network)?,
+        ArkNetwork::Bitcoin
+    );
+
+    let err = client
+        .validate_network(discovery.info())
+        .expect_err("mainnet execution must require explicit opt-in");
+    assert!(err.to_string().contains("opt-in"));
+
+    discovery.validate_vtxo_amount(1000)?;
+    Ok(())
+}

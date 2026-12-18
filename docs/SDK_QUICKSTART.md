@@ -60,6 +60,28 @@ verification until the separate release operation publishes that version.
 
 ### Native Rust
 
+For the [mainnet preflight](mainnet_preflight.md), use the SDK from this
+checkout. A native wallet can call the resolver with a single dependency.
+
+```toml
+[dependencies]
+satspath-sdk = { path = "crates/satspath-sdk" }
+```
+
+The [runnable SDK example](../crates/satspath-sdk/examples/mainnet_preflight.rs) uses
+`Bip353Resolver` and `alias_handoffs::resolve_mainnet_preflight` for
+on-chain only. Use a stable, private directory for identity continuity.
+Enable Lightning only when the user is ready to request an invoice. For
+Ark, pass the wallet's trusted HTTPS origin and independent x-only operator
+pin. An SDK result can contain partial matches. Check the actual returned
+methods and their expirations before presenting a choice.
+
+The host app supplies the wallet integration. It checks the destination,
+network, amount, liquidity and fees, and owns confirmation and signing.
+The native preflight does not add mainnet Ark support to browser WASM.
+
+### Lower-level Rust APIs
+
 Use workspace source dependencies, adjusting paths for your application's location:
 
 ```toml
