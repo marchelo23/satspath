@@ -1,5 +1,9 @@
 # Requesting 1,000 sats across payment rails
 
+This dashboard walkthrough uses a test network. The separate
+[CLI mainnet preflight](mainnet_preflight.md) stops at verified instructions
+and optional fee comparison.
+
 Run both SatsPath nodes on the same test network, such as regtest. Each
 participant needs a BIP-353 alias with DNSSEC, a current signed payment profile,
 and ownership proofs for the methods they want to receive through. On the

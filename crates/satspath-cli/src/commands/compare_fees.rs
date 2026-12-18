@@ -12,6 +12,120 @@ use satspath_router::{
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreflightSender {
+    #[serde(default)]
+    onchain: bool,
+    #[serde(default)]
+    lightning: bool,
+    ark_server: Option<String>,
+    ark_operator: Option<String>,
+}
+
+fn report_preflight_rails(requested: &[PaymentRail], prepared: &[PaymentRail]) -> Result<()> {
+    ensure!(
+        !requested.is_empty(),
+        "sender must request at least one payment rail"
+    );
+    let mut missing = Vec::new();
+    for &rail in requested {
+        let label = rail.as_str();
+        if prepared.contains(&rail) {
+            eprintln!("mainnet-preflight: {label}: ok");
+        } else {
+            eprintln!("mainnet-preflight: {label}: missing");
+            missing.push(label);
+        }
+    }
+    if !missing.is_empty() {
+        bail!(
+            "mainnet preflight missing requested rail(s): {}",
+            missing.join(", ")
+        );
+    }
+    Ok(())
+}
+
+/// Run a mainnet preflight resolution against requested rails and report per-rail status.
+pub async fn cmd_mainnet_preflight(
+    sender_file: &Path,
+    recipient: &str,
+    amount_sats: u64,
+) -> Result<()> {
+    let raw: PreflightSender = read_book(sender_file)?;
+    let fee_sender = FeeSender {
+        onchain: raw.onchain,
+        lightning: raw.lightning,
+        ark_server: raw.ark_server,
+        ark_operator: raw.ark_operator,
+    };
+    let (sender, operator) = fee_sender.capabilities()?;
+    let mut requested = Vec::new();
+    if sender.has_onchain {
+        requested.push(PaymentRail::Onchain);
+    }
+    if sender.has_lightning {
+        requested.push(PaymentRail::Lightning);
+    }
+    if sender.ark_server.is_some() {
+        requested.push(PaymentRail::Ark);
+    }
+    ensure!(
+        !requested.is_empty(),
+        "sender must request at least one payment rail"
+    );
+
+    let request = AliasHandoffRequest {
+        recipient,
+        amount_sats,
+        network: "mainnet",
+        sender: &sender,
+        sender_ark_operator: operator,
+    };
+    let resolver = satspath_core::Bip353Resolver::new(super::satspath_dir());
+    let resolved: ResolvedHandoffs =
+        satspath_router::alias_handoffs::resolve_mainnet_preflight(&resolver, &request).await?;
+    println!("{}", serde_json::to_string(&resolved)?);
+
+    let prepared: Vec<PaymentRail> = resolved
+        .candidates
+        .iter()
+        .filter_map(|candidate| match &candidate.handoff {
+            QuoteResponse::Ok {
+                selected_method, ..
+            } => match selected_method {
+                satspath_core::PaymentMethod::Onchain {
+                    silent_payment_pubkey: None,
+                    ..
+                } => Some(PaymentRail::Onchain),
+                satspath_core::PaymentMethod::Lightning { .. } => Some(PaymentRail::Lightning),
+                satspath_core::PaymentMethod::Ark { .. } => Some(PaymentRail::Ark),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    report_preflight_rails(&requested, &prepared)
+}
+
+#[cfg(test)]
+#[test]
+fn report_preflight_rails_validates_requested_coverage() {
+    use PaymentRail::{Ark, Lightning, Onchain};
+
+    assert!(report_preflight_rails(&[Onchain, Lightning, Ark], &[Onchain, Lightning, Ark]).is_ok());
+    assert!(report_preflight_rails(&[Onchain, Ark], &[Onchain, Lightning, Ark]).is_ok());
+
+    let missing = report_preflight_rails(&[Onchain, Lightning], &[Onchain]).unwrap_err();
+    assert!(missing.to_string().contains("lightning"));
+
+    let masked = report_preflight_rails(&[Onchain, Lightning], &[Onchain, Onchain]).unwrap_err();
+    assert!(masked.to_string().contains("lightning"));
+
+    assert!(report_preflight_rails(&[], &[Onchain]).is_err());
+}
+
 fn read_book<T: DeserializeOwned>(input: &Path) -> Result<T> {
     const MAX_BOOK_BYTES: u64 = 512 * 1024;
     let mut bytes = Vec::new();

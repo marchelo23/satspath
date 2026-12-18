@@ -624,7 +624,10 @@ impl LiveArkAspClient {
 
     /// Construct a live Ark ASP client allowing HTTP for local/containerized `arkd` integration tests.
     #[cfg(test)]
-    fn new_for_test(server_url: impl Into<String>, expected_network: ArkNetwork) -> Self {
+    pub(crate) fn new_for_test(
+        server_url: impl Into<String>,
+        expected_network: ArkNetwork,
+    ) -> Self {
         Self {
             allow_http_for_test: true,
             ..Self::new(server_url, expected_network)
@@ -638,11 +641,16 @@ impl LiveArkAspClient {
         self
     }
 
-    fn validate_network(&self, info: &ArkAspInfo) -> Result<()> {
+    fn validate_expected_network(&self, info: &ArkAspInfo) -> Result<ArkNetwork> {
         let network = ArkNetwork::from_asp_name(&info.network)?;
         if network != self.expected_network {
             anyhow::bail!("Ark ASP network does not match intended router network");
         }
+        Ok(network)
+    }
+
+    fn validate_network(&self, info: &ArkAspInfo) -> Result<()> {
+        let network = self.validate_expected_network(info)?;
         if network == ArkNetwork::Bitcoin && !self.mainnet_execution_enabled {
             anyhow::bail!("Ark mainnet execution requires explicit opt-in");
         }
@@ -673,9 +681,8 @@ impl LiveArkAspClient {
         Ok(self.get_asp_discovery().await?.info().clone())
     }
 
-    /// Discover the ASP and retain its advertised VTXO amount policy.
     #[cfg(feature = "std")]
-    pub async fn get_asp_discovery(&self) -> Result<ArkAspDiscovery> {
+    async fn fetch_asp_discovery(&self) -> Result<ArkAspDiscovery> {
         let url = format!("{}/v1/info", self.server_url);
         self.validate_endpoint(&url)?;
 
@@ -699,8 +706,28 @@ impl LiveArkAspClient {
             anyhow::bail!("Ark ASP /v1/info returned HTTP {}", resp.status());
         }
         let body = read_bounded_bytes(resp, 64 * 1024).await?;
-        let discovery = ArkAspDiscovery::from_arkd_json(&body)?;
+        ArkAspDiscovery::from_arkd_json(&body)
+    }
+
+    /// Discover the ASP and retain its advertised VTXO amount policy.
+    #[cfg(feature = "std")]
+    pub async fn get_asp_discovery(&self) -> Result<ArkAspDiscovery> {
+        let discovery = self.fetch_asp_discovery().await?;
         self.validate_network(discovery.info())?;
+        Ok(discovery)
+    }
+
+    /// Read-only mainnet preview discovery (`GET /v1/info`) without enabling mainnet execution.
+    ///
+    /// Reuses the bounded, SSRF-pinned HTTPS fetch and expected-chain validation without
+    /// enabling submissions or mutating client execution state.
+    #[cfg(feature = "std")]
+    pub(crate) async fn get_mainnet_preview_discovery(&self) -> Result<ArkAspDiscovery> {
+        if self.expected_network != ArkNetwork::Bitcoin {
+            anyhow::bail!("Ark mainnet preview discovery requires ArkNetwork::Bitcoin");
+        }
+        let discovery = self.fetch_asp_discovery().await?;
+        self.validate_expected_network(discovery.info())?;
         Ok(discovery)
     }
 

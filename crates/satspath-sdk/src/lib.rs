@@ -1,6 +1,46 @@
 //! Native SatsPath public payment resolution and handoff APIs.
+//!
+//! The native preflight prepares payment instructions for review in the host wallet.
+//! Mainnet preflight resolution can return partial responses, so the host must
+//! inspect both candidates and rejected entries, recheck expiry timestamps, and
+//! obtain fee estimates plus explicit user approval before any payment.
+//! Enabling Lightning selection may also request an unpaid invoice over the
+//! network, while on-chain-only preflight avoids any Lightning network traffic.
+//!
+//! ```rust,no_run
+//! use std::path::Path;
+//! use satspath_sdk::{
+//!     alias_handoffs::{resolve_mainnet_preflight, AliasHandoffRequest, ResolvedHandoffs},
+//!     Bip353Resolver, SenderCapabilities,
+//! };
+//!
+//! async fn preview(
+//!     alias: &str, state_dir: &Path,
+//! ) -> Result<ResolvedHandoffs, Box<dyn std::error::Error + Send + Sync>> {
+//!     let resolver = Bip353Resolver::new(state_dir);
+//!     let sender = SenderCapabilities {
+//!         ark_server: None,
+//!         has_lightning: false,
+//!         has_onchain: true,
+//!     };
+//!     let request = AliasHandoffRequest {
+//!         recipient: alias,
+//!         network: "mainnet",
+//!         amount_sats: 1_000,
+//!         sender: &sender,
+//!         sender_ark_operator: None,
+//!     };
+//!     let bundle = resolve_mainnet_preflight(&resolver, &request).await?;
+//!     if bundle.candidates.is_empty() {
+//!         return Err("no verified on-chain candidate".into());
+//!     }
+//!     Ok(bundle)
+//! }
+//! ```
 
-pub use satspath_core::{Bip353Resolution, BitcoinNetwork, PaymentMethod, SatsPathError};
+pub use satspath_core::{
+    Bip353Resolution, Bip353Resolver, BitcoinNetwork, PaymentMethod, SatsPathError,
+};
 pub use satspath_router::{
     direct_fees::{select_lowest_direct_fee, DirectFeeQuote, DirectFeeRequest, DirectFeeSelection},
     handoff::validate_payload,

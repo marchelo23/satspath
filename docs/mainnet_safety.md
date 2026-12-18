@@ -27,7 +27,7 @@
 | **Mainnet On-Chain Address Discovery (BIP-21)** | **Supported** | SatsPath (Router) |
 | **Silent Payments (BIP-352) Primitives** | **Experimental** (Public operations checked against projections of 28 official vector groups; wallet interoperability unverified) | SatsPath (public routing/detection); host wallet (ECDH, private derivation, signing) |
 | **Mainnet Ark Receive Pointer Discovery** | **Supported (Preview)** (Live ASP `/v1/info` client, VTXO DAG verification, and Boarding/Forfeit/OOR handoff builders) | SatsPath (Router) |
-| **Wallet Handoff Generation (URIs, QR codes)** | **On-chain payable quotes; CLI BOLT11 with explicit fetching and validation.** BOLT12/Ark/Silent Payments payable paths remain gated; amountless receive is distinct | SatsPath (Router / CLI) |
+| **Wallet Handoff Generation (URIs, QR codes)** | The [mainnet preflight](mainnet_preflight.md) checks signed-profile on-chain, BOLT11 and pinned direct Ark instructions. The dashboard's multirail Ark flow remains test-network only. | SatsPath (Router / CLI) |
 | **Non-Custodial Host-Wallet SDK Bridges (`WalletExecutor`)** | **Supported** for BDK/LDK; quote execution requires current local state, SMT and log proofs, a pinned checkpoint, a nonzero witness quorum, and independent gossip evidence. Legacy Boltz P2WSH claims/refunds support **Testnet/Regtest only** with authenticated host-provided swap terms and confirmed unspent lockup evidence; Mainnet, Taproot and cross-chain execution remain disabled (`crates/satspath-router/src/wallet_executor.rs`) | Host Wallet Signs & Broadcasts |
 | **Mainnet Payment Execution by SatsPath** | **Unsupported / Out of Scope** | **Host Wallet Only** |
 | **User Payment Transaction Signing (PSBT / Schnorr / ECDSA)** | **Unsupported / Out of Scope** | **Host Wallet Only** |
@@ -45,7 +45,7 @@ SatsPath operates strictly on **public payment data** to generate wallet handoff
 1. **Resolve:** Fetches the signed profile for the given identifier.
 2. **Verify:** Validates cryptographic signatures, sequence freshness, and expiration.
 3. **Route:** Evaluates fees and policies across available receiving methods.
-4. **Handoff:** Emits a validated on-chain `bitcoin:` URI, or CLI BOLT11 after explicit fetching and validation. Experimental route structures and amountless receive pointers are not payable quotes. See the [capability matrix](README.md).
+4. **Handoff:** The [CLI preflight](mainnet_preflight.md) can return a validated on-chain URI, BOLT11 invoice or direct Ark URI. An amountless receive pointer cannot satisfy this check. See the [capability matrix](README.md).
 5. **Execution:** The host wallet scans or receives the handoff payload (or integrates via `WalletExecutor` / `HostWalletSdkBridge`), prompts the user for confirmation, signs with the user's spending key, and broadcasts to the Bitcoin or Lightning network.
 
 Safe CLI preview commands:

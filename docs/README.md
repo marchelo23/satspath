@@ -21,7 +21,7 @@ same change.
 | What does the daemon actually accept/return? | [HTTP API](API_REFERENCE.md), [OpenAPI](openapi.yaml), and [router source](../crates/satspathd/src/router.rs) |
 | How do I run it locally? | [Docker guide](docker.md) and [authority deployment limitations](../deploy/README.md) |
 | What do health and metrics mean? | [Telemetry](telemetry.md) |
-| How are mainnet handoff boundaries tested? | [Mainnet readiness regressions](mainnet_readiness.md) |
+| How are mainnet handoff boundaries tested? | [Mainnet readiness regressions](mainnet_readiness.md) and [opt-in CLI preflight](mainnet_preflight.md) |
 | What work remains? | [Project roadmap and GitHub issues](../ROADMAP.md) |
 
 ## Lifecycle capability matrix by interface
@@ -118,6 +118,7 @@ coverage and do not count as missing coverage.**
 | `crates/satspath-core/tests/dnssec_integration.rs :: test_live_dnssec_signed_domain` | `Live external network DNS test; run explicitly with -- --ignored` | Live `HickoryDnssecTxtResolver` validation of `cloudflare.com` against bundled ICANN KSKs (offline deterministic fixtures run in default CI) | `cargo test -p satspath-core --test dnssec_integration -- --ignored test_live_dnssec_signed_domain` (manual live smoke; offline suite runs in `.github/workflows/ci.yml` job `test`) | **Opt-in live external network smoke** |
 | `crates/satspath-core/tests/dnssec_integration.rs :: test_live_dnssec_bogus_domain_fails_closed` | `Live external network DNS test; run explicitly with -- --ignored` | Live `HickoryDnssecTxtResolver` fail-closed rejection of `dnssec-failed.org` (offline bogus-signature tests run in default CI) | `cargo test -p satspath-core --test dnssec_integration -- --ignored test_live_dnssec_bogus_domain_fails_closed` (manual live smoke; offline suite runs in `.github/workflows/ci.yml` job `test`) | **Opt-in live external network smoke** |
 | `crates/satspath-router/tests/public_ark_discovery.rs :: public_mutinynet_asp_discovery` | `requires HTTPS access to the public Arkade Mutinynet ASP` | HTTPS discovery and validation of public ASP parameters on Mutinynet | `cargo test -p satspath-router --test public_ark_discovery -- --ignored` or [Daemon End-to-End Suite](../.github/workflows/daemon-e2e.yml) with `run_public_handoffs=true` | **Opt-in live external network smoke** |
+| `crates/satspath-router/src/ark/tests.rs :: public_mainnet_preview_discovery` | `requires HTTPS access to the public Arkade mainnet ASP` | Check Bitcoin network, 1,000-sat VTXO bounds and the closed execution gate | `cargo test -p satspath-router --lib public_mainnet_preview_discovery -- --ignored` | **Opt-in live external network smoke** |
 
 ## Reconciled implementation issues
 
