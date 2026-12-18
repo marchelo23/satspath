@@ -438,7 +438,8 @@ Routing still requires current evidence and the usual payer policy.
 
 Updating an address invalidates its previous proof immediately. Unchanged
 methods keep their proofs. Use `{"remove_methods":["onchain"]}` to remove
-a destination. Removing the last method keeps the identity registered and
+a destination. Removing `onchain` clears both the conventional Bitcoin address
+and the Silent Payment address. Removing the last method keeps the identity registered and
 leaves no payable routes. Keep the identity key and renew expiring grants.
 Refresh any externally hosted profile after edits so clients see the change.
 

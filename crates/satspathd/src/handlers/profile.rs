@@ -227,6 +227,7 @@ pub(crate) fn apply_method_updates(
             "onchain" => {
                 wallet.onchain_address = None;
                 wallet.onchain_pubkey = None;
+                wallet.silent_payment_address = None;
             }
             "silent_payment" => wallet.silent_payment_address = None,
             "ark" => {
@@ -347,6 +348,21 @@ pub(crate) fn attach_method_proof(
     attach_method_proof_with_page(state, body, None)
 }
 
+fn method_proof_wallet(state: &AppState, alias: Option<&str>) -> Result<WalletState> {
+    let mut wallet = load_wallet(&state.home)?;
+    wallet.alias = wallet
+        .alias
+        .as_deref()
+        .map(satspath_core::privacy::canonical_identifier);
+    if let Some(alias) = alias {
+        let alias = satspath_core::privacy::canonical_identifier(alias);
+        if wallet.alias.as_deref() != Some(&alias) {
+            wallet = super::onboarding::claimed_profile_wallet(state, &alias)?;
+        }
+    }
+    Ok(wallet)
+}
+
 pub(crate) async fn fetch_lightning_method_proof_page(
     state: &AppState,
     request: &crate::types::MethodProofRequest,
@@ -361,7 +377,7 @@ pub(crate) async fn fetch_lightning_method_proof_page(
         return Ok(None);
     };
     validate_method_proof_window(&request.verification, now())?;
-    let wallet = load_wallet(&state.home)?;
+    let wallet = method_proof_wallet(state, request.alias.as_deref())?;
     let signed = stored_profile(state, &wallet)?
         .filter(|signed| !signed.profile.revoked)
         .ok_or_else(|| anyhow::anyhow!("active profile is required"))?;
@@ -399,17 +415,7 @@ pub(crate) fn attach_method_proof_with_page(
 ) -> Result<ProfileResponse> {
     use satspath_core::ownership::{ProofType, VerificationStatus};
     super::onboarding::recover_registration_wallet(state)?;
-    let mut wallet = load_wallet(&state.home)?;
-    wallet.alias = wallet
-        .alias
-        .as_deref()
-        .map(satspath_core::privacy::canonical_identifier);
-    if let Some(alias) = body.alias {
-        let alias = satspath_core::privacy::canonical_identifier(&alias);
-        if wallet.alias.as_deref() != Some(&alias) {
-            wallet = super::onboarding::claimed_profile_wallet(state, &alias)?;
-        }
-    }
+    let mut wallet = method_proof_wallet(state, body.alias.as_deref())?;
     let existing = stored_profile(state, &wallet)?
         .ok_or_else(|| anyhow::anyhow!("active profile is required"))?;
     if existing.profile.revoked

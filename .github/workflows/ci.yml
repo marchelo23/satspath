@@ -33,6 +33,10 @@ jobs:
       - run: npm ci --prefix proxy-workers/bolt12
       - run: npm run typecheck --prefix proxy-workers/bolt12
       - run: npm test --prefix proxy-workers/bolt12
+      - uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b
+        with:
+          node-version: '22'
+      - run: node --test sdk/alias-claim/sqlite.test.mjs
 
   test:
     name: Test workspace
