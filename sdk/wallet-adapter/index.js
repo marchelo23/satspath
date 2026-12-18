@@ -261,9 +261,9 @@ export function createWalletAdapter(sdk) {
       fail(rail ?? "prepare", "input");
     }
 
+    const useChain = rail === "lightning" || pinnedOnchain;
     let Ctor;
     try {
-      const useChain = rail === "lightning" || pinnedOnchain;
       Ctor = useChain ? sdk.ChainResolver : sdk.Bip353Resolver;
       if (typeof Ctor !== "function") fail(rail, "sdk");
     } catch {
@@ -277,7 +277,12 @@ export function createWalletAdapter(sdk) {
       fail(rail, "sdk");
     }
 
-    const body = { alias, amount_sats: amountSats, network: net, rail };
+    const body = {
+      alias: useChain ? canonicalAlias : alias,
+      amount_sats: amountSats,
+      network: net,
+      rail,
+    };
     let handoff;
     try {
       if (rail === "onchain") {
@@ -302,7 +307,7 @@ export function createWalletAdapter(sdk) {
       const proof = handoff.proof;
       if (!isObj(proof)) fail(rail, "verify");
 
-      const expectSignedProfile = rail === "lightning" || pinnedOnchain;
+      const expectSignedProfile = useChain;
       const proofSourceOk = expectSignedProfile
         ? proof.source === "signed_profile" &&
           typeof proof.identity_pubkey === "string" &&

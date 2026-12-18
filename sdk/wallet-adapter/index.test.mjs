@@ -146,11 +146,79 @@ test("prepare DNS ₿-prefixed, pinned onchain null expiry, and free on success/
   mode = "pinned";
   const pinned = await adapter.prepare({ rail: "onchain", alias: "₿alice@example.com", amountSats: 1000, network: "mainnet", identityPin: ID_PIN });
   assert.equal(pinned.proof.expires_at, null);
+  assert.equal(calls.prepare[3][0], "profile");
+  assert.equal(calls.prepare[3][1].alias, "alice@example.com");
   assert.equal(calls.freed, 4);
 
   mode = "throw";
   await assert.rejects(() => adapter.prepare({ rail: "onchain", alias: "alice@example.com", amountSats: 1000, network: "mainnet" }), noLeak);
   assert.equal(calls.freed, 5);
+});
+
+test("prepare passes canonicalAlias for pinned profile requests on both onchain and lightning rails", async () => {
+  const { sdk, calls } = makeSdk({
+    onPrepare(kind, body) {
+      if (kind === "profile") {
+        return {
+          alias: body.alias,
+          amount_sats: body.amount_sats,
+          network: body.network,
+          rail: "onchain",
+          payment_uri: "bitcoin:bc1qtest",
+          proof: { source: "signed_profile", identity_pubkey: ID_PIN, expires_at: null },
+        };
+      }
+      if (kind === "ln") {
+        return {
+          alias: body.alias,
+          amount_sats: body.amount_sats,
+          network: body.network,
+          rail: "lightning",
+          payment_uri: "lnbc10u1p0test",
+          proof: { source: "signed_profile", identity_pubkey: ID_PIN, expires_at: now() + 120 },
+        };
+      }
+      return {
+        alias: "₿Alice@Example.com",
+        amount_sats: body.amount_sats,
+        network: body.network,
+        rail: "onchain",
+        payment_uri: "bitcoin:bc1qtest",
+        proof: { source: "dnssec", dns_name: ALICE_DNS, expires_at: now() + 60 },
+      };
+    },
+  });
+  const adapter = createWalletAdapter(sdk);
+
+  await adapter.prepare({
+    rail: "onchain",
+    alias: " ₿Alice@Example.COM ",
+    amountSats: 1000,
+    network: "mainnet",
+    identityPin: ID_PIN,
+  });
+  await adapter.prepare({
+    rail: "lightning",
+    alias: " ₿Alice@Example.COM ",
+    amountSats: 1000,
+    network: "mainnet",
+    identityPin: ID_PIN,
+    receiverPin: RX_PIN,
+    requestInvoice: true,
+  });
+  await adapter.prepare({
+    rail: "onchain",
+    alias: "₿Alice@Example.COM",
+    amountSats: 1000,
+    network: "mainnet",
+  });
+
+  assert.equal(calls.prepare[0][0], "profile");
+  assert.equal(calls.prepare[0][1].alias, "alice@example.com");
+  assert.equal(calls.prepare[1][0], "ln");
+  assert.equal(calls.prepare[1][1].alias, "alice@example.com");
+  assert.equal(calls.prepare[2][0], "dns");
+  assert.equal(calls.prepare[2][1].alias, "₿Alice@Example.COM");
 });
 
 test("prepare LN requires explicit invoice opt, both pins, and >=60s expiry", async () => {

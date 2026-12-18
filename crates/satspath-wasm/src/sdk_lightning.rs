@@ -90,21 +90,9 @@ pub(crate) async fn prepare(
         .await
         .map_err(|error| resolution(&error))?;
     let (mut callback, mainnet_meta_str) = if request.network == bitcoin::Network::Bitcoin {
-        let address = match verified.method() {
-            satspath_core::PaymentMethod::Lightning {
-                lightning_address: Some(address),
-                ..
-            } => address,
-            _ => return Err(resolution("verified Lightning method missing address")),
-        };
-        let (callback_str, meta_str) = satspath_core::wallet_inspection::validate_lnurl_metadata(
-            address,
-            &metadata_value,
-            amount_msats,
-        )
-        .map_err(resolution)?;
-        let callback = url::Url::parse(callback_str)
-            .map_err(|_| resolution("invalid Lightning callback URL"))?;
+        let (callback, meta_str) =
+            mainnet_callback_and_meta(verified.method(), &metadata_value, amount_msats)
+                .map_err(resolution)?;
         (callback, Some(meta_str))
     } else {
         let callback = legacy_callback_url(&metadata_value, &metadata_url, amount_msats)
@@ -139,6 +127,27 @@ pub(crate) async fn prepare(
         .map_err(rejected)?;
     let output = serde_json::to_string(&handoff).map_err(|error| error.to_string())?;
     Ok(js_sys::JSON::parse(&output)?.unchecked_into())
+}
+
+fn mainnet_callback_and_meta<'a>(
+    method: &satspath_core::PaymentMethod,
+    metadata_value: &'a serde_json::Value,
+    amount_msats: u64,
+) -> Result<(url::Url, &'a str), &'static str> {
+    let address = match method {
+        satspath_core::PaymentMethod::Lightning {
+            lightning_address: Some(address),
+            ..
+        } => address,
+        _ => return Err("verified Lightning method missing address"),
+    };
+    let (callback_str, meta_str) = satspath_core::wallet_inspection::validate_lnurl_metadata(
+        address.trim(),
+        metadata_value,
+        amount_msats,
+    )?;
+    let callback = url::Url::parse(callback_str).map_err(|_| "invalid Lightning callback URL")?;
+    Ok((callback, meta_str))
 }
 
 fn legacy_callback_url(
@@ -179,4 +188,56 @@ async fn fetch_bytes(url: &url::Url, label: &str) -> Result<Vec<u8>, String> {
         return Err(format!("{label} returned HTTP {}", response.status()));
     }
     crate::browser_fetch::read_limited(&response, 50_000).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mainnet_callback_trims_lightning_address_before_metadata_validation() {
+        let method = satspath_core::PaymentMethod::Lightning {
+            label: "Lightning".into(),
+            lightning_address: Some("  alice@blink.sv \n".into()),
+            lnurl: None,
+            bolt12: None,
+            receiver_pubkey: None,
+        };
+        let meta_str = r#"[["text/plain","Pay Alice"],["text/identifier","alice@blink.sv"]]"#;
+        let metadata = serde_json::json!({
+            "tag": "payRequest",
+            "callback": "https://lnurl.blink.sv/lnurlp/blink.sv/alice/invoice",
+            "minSendable": 1_000,
+            "maxSendable": 100_000_000,
+            "metadata": meta_str,
+        });
+
+        let (callback, parsed_meta) =
+            mainnet_callback_and_meta(&method, &metadata, 10_000).unwrap();
+        assert_eq!(
+            callback.as_str(),
+            "https://lnurl.blink.sv/lnurlp/blink.sv/alice/invoice"
+        );
+        assert_eq!(parsed_meta, meta_str);
+    }
+
+    #[test]
+    fn mainnet_callback_rejects_mismatched_identifier_after_trimming() {
+        let method = satspath_core::PaymentMethod::Lightning {
+            label: "Lightning".into(),
+            lightning_address: Some(" alice@blink.sv ".into()),
+            lnurl: None,
+            bolt12: None,
+            receiver_pubkey: None,
+        };
+        let metadata = serde_json::json!({
+            "tag": "payRequest",
+            "callback": "https://lnurl.blink.sv/lnurlp/blink.sv/alice/invoice",
+            "minSendable": 1_000,
+            "maxSendable": 100_000_000,
+            "metadata": r#"[["text/plain","Pay Alice"],["text/identifier","bob@blink.sv"]]"#,
+        });
+
+        assert!(mainnet_callback_and_meta(&method, &metadata, 10_000).is_err());
+    }
 }

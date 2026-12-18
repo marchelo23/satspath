@@ -80,9 +80,17 @@ pub(crate) fn update_profile(
             anyhow::bail!("alias must be verified through /v1/profile/challenge and /v1/profile/verify before updating");
         }
     }
+    let wallet_before = wallet.clone();
     apply_method_updates(&mut wallet, &state.network, body, true)?;
-    sign_and_store(&state.home, &mut wallet, &state.network)?;
-    save_wallet(&state.home, &wallet)?;
+    store_current_profile_with_proof(
+        &state.home,
+        &mut wallet,
+        &state.network,
+        false,
+        None,
+        Some(&wallet_before),
+    )?;
+    super::onboarding::recover_registration_wallet(state)?;
     profile_response(state)
 }
 
@@ -169,8 +177,16 @@ pub(crate) fn update_profile_methods(
     if wallet.alias.is_none() {
         anyhow::bail!("register an alias first");
     }
+    let wallet_before = (!is_claimed).then(|| wallet.clone());
     apply_method_updates(&mut wallet, &state.network, body, false)?;
-    sign_and_store(&state.home, &mut wallet, &state.network)?;
+    store_current_profile_with_proof(
+        &state.home,
+        &mut wallet,
+        &state.network,
+        false,
+        None,
+        wallet_before.as_ref(),
+    )?;
     if is_claimed {
         let signed_profile = stored_profile(state, &wallet)?;
         let signature_valid = signed_profile
@@ -183,7 +199,7 @@ pub(crate) fn update_profile_methods(
             signature_valid,
         });
     }
-    save_wallet(&state.home, &wallet)?;
+    super::onboarding::recover_registration_wallet(state)?;
     profile_response(state)
 }
 
@@ -477,6 +493,7 @@ pub(crate) fn attach_method_proof_with_page(
         &state.network,
         false,
         Some(verification),
+        None,
     )?;
     let signed_profile = stored_profile(state, &wallet)?;
     let signature_valid = signed_profile
@@ -525,7 +542,7 @@ fn store_current_profile(
     network: &str,
     revoke_if_empty: bool,
 ) -> Result<()> {
-    store_current_profile_with_proof(home, wallet, network, revoke_if_empty, None)
+    store_current_profile_with_proof(home, wallet, network, revoke_if_empty, None, None)
 }
 
 fn store_current_profile_with_proof(
@@ -534,6 +551,7 @@ fn store_current_profile_with_proof(
     network: &str,
     revoke_if_empty: bool,
     verification: Option<satspath_core::ownership::MethodVerification>,
+    local_wallet_before: Option<&WalletState>,
 ) -> Result<()> {
     use satspath_core::{transparency::payment_method_descriptor_hash, PaymentMethod};
     let alias = wallet
@@ -694,7 +712,18 @@ fn store_current_profile_with_proof(
     event.sign(&secret)?;
     let candidate = log.prepare_append(event.clone(), &signed)?;
     let checkpoint = candidate.prepare_checkpoint(&operator)?;
-    if let Some(attestation) = attestation {
+    if let Some(wallet_before) = local_wallet_before {
+        let wallet_json = serde_json::to_string(wallet)?;
+        let wallet_before_json = serde_json::to_string(wallet_before)?;
+        store.commit_local_profile_update(
+            &signed,
+            &event,
+            &checkpoint,
+            attestation.as_ref(),
+            &wallet_json,
+            &wallet_before_json,
+        )?;
+    } else if let Some(attestation) = attestation {
         store.commit_attested_profile(&signed, &event, &checkpoint, &attestation)?;
     } else {
         store.commit_profile_event_checkpoint(&alias, &signed, &event, &checkpoint)?;
@@ -1796,5 +1825,403 @@ mod tests {
             .expect("signed profile must be present");
         assert_eq!(signed.profile.alias, "alice@example.com");
         assert_eq!(signed.profile.method_verifications.len(), 1);
+    }
+
+    fn test_devnet_onchain_address() -> String {
+        let kp = generate_identity_keypair();
+        let pk = bitcoin::CompressedPublicKey::from_slice(&kp.public_key.serialize()).unwrap();
+        bitcoin::Address::p2wpkh(&pk, bitcoin::Network::Testnet).to_string()
+    }
+
+    fn setup_committed_local_profile(
+        home: &std::path::Path,
+        alias: &str,
+        onchain_address: Option<&str>,
+    ) -> (AppState, WalletState) {
+        let store = TransactionalTransparencyStore::open(home).unwrap();
+        let mut wallet = load_or_create_identity(home).unwrap();
+        wallet.alias = Some(alias.to_string());
+        wallet.onchain_address = onchain_address.map(str::to_string);
+        let t = now();
+        wallet.updated_at = Some(t);
+        save_wallet(home, &wallet).unwrap();
+
+        let secret = load_identity_key(home, wallet.identity_pubkey.as_deref().unwrap()).unwrap();
+        let methods = build_methods(&wallet, "devnet");
+        let preferences = if methods.is_empty() {
+            vec![]
+        } else {
+            vec!["onchain".into()]
+        };
+        let signed = sign_profile(
+            PaymentProfile {
+                sequence: Some(0),
+                alias: alias.to_string(),
+                identity_pubkey: wallet.identity_pubkey.clone().unwrap(),
+                methods,
+                updated_at: t,
+                expires_at: Some(t + 30 * 86_400),
+                preferences,
+                nonce: Some(satspath_core::crypto::generate_nonce()),
+                rotation: None,
+                method_verifications: vec![],
+                hybrid_pubkey: None,
+                pqc_required: false,
+                revoked: false,
+                recovery_policy: None,
+                recovery: None,
+            },
+            &secret,
+        )
+        .unwrap();
+
+        let operator = load_or_create_transparency_operator(home).unwrap();
+        let mut event = NameEvent {
+            version: 1,
+            identifier_hash: satspath_core::privacy::identifier_hash(alias),
+            action: NameAction::Register,
+            identity_pubkey: wallet.identity_pubkey.clone().unwrap(),
+            profile_hash: satspath_core::transparency::profile_hash(&signed).unwrap(),
+            sequence: 0,
+            previous_event_hash: None,
+            created_at: t,
+            identifier_attestation_hash: None,
+            removed_method_hashes: vec![],
+            rotation: None,
+            recovery_policy: None,
+            recovery: None,
+            owner_signature: String::new(),
+        };
+        event.sign(&secret).unwrap();
+        let log = store.load_log().unwrap();
+        let candidate = log.prepare_append(event.clone(), &signed).unwrap();
+        let checkpoint = candidate.prepare_checkpoint(&operator).unwrap();
+        store
+            .commit_profile_event_checkpoint(alias, &signed, &event, &checkpoint)
+            .unwrap();
+
+        let state = AppState {
+            payment_drafts: Default::default(),
+            alias_test_client: None,
+            p2p: crate::p2p::Bridge::new(false),
+            home: home.to_path_buf(),
+            bind: "127.0.0.1:0".parse().unwrap(),
+            allowed_hosts: vec![],
+            network: "devnet".to_string(),
+            open_ui: false,
+            auth_token: "test".to_string(),
+            allow_mock_alias_verification: true,
+            mutation_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+            anchor_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+            rate_limiter: std::sync::Arc::new(crate::rate_limit::RateLimiter::new(
+                crate::rate_limit::RateLimiterConfig::default(),
+            )),
+            is_tls: false,
+        };
+
+        (state, wallet)
+    }
+
+    #[test]
+    fn first_addition_recovers_wallet_after_crash_before_mirror_save_for_both_endpoints() {
+        for use_methods_endpoint in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (state, predecessor) =
+                setup_committed_local_profile(dir.path(), "alice@example.com", None);
+            let addr = test_devnet_onchain_address();
+            let db =
+                rusqlite::Connection::open(dir.path().join("satspath-transparency-v1.sqlite3"))
+                    .unwrap();
+            // Capture the real atomically committed registration_wallet journal row.
+            db.execute_batch(
+                "CREATE TRIGGER refuse_journal_cleanup BEFORE DELETE ON registration_wallet \
+                 BEGIN SELECT RAISE(ABORT,'injected cleanup failure'); END;",
+            )
+            .unwrap();
+
+            let req: ProfileUpdateRequest = serde_json::from_value(serde_json::json!({
+                "onchain_address": addr,
+            }))
+            .unwrap();
+            let err = if use_methods_endpoint {
+                update_profile_methods(&state, req).unwrap_err()
+            } else {
+                update_profile(&state, req).unwrap_err()
+            };
+            assert!(
+                err.to_string().contains("injected cleanup failure"),
+                "{err}"
+            );
+            db.execute_batch("DROP TRIGGER refuse_journal_cleanup")
+                .unwrap();
+
+            // Simulate crash right after SQLite commit and before wallet.json was saved.
+            save_wallet(dir.path(), &predecessor).unwrap();
+            let store = TransactionalTransparencyStore::open(dir.path()).unwrap();
+            let journal = store
+                .registration_wallet()
+                .unwrap()
+                .expect("local method update must commit registration_wallet journal");
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(
+                    journal.predecessor_json.as_deref().unwrap()
+                )
+                .unwrap(),
+                serde_json::to_value(&predecessor).unwrap()
+            );
+
+            // Replay the daemon startup recovery + reconcile sequence.
+            crate::handlers::onboarding::recover_registration_wallet(&state).unwrap();
+            let mut restarted_wallet = load_wallet(dir.path()).unwrap();
+            reconcile_stored_profile(&state, &mut restarted_wallet).unwrap();
+
+            assert_eq!(
+                restarted_wallet.onchain_address.as_deref(),
+                Some(addr.as_str())
+            );
+            assert!(store.registration_wallet().unwrap().is_none());
+            let stored = store
+                .profile("alice@example.com")
+                .unwrap()
+                .expect("profile must exist after recovery");
+            assert!(
+                !stored.profile.revoked,
+                "alias must never be revoked after recovering first method addition"
+            );
+            assert_eq!(stored.profile.sequence, Some(1));
+            assert_eq!(
+                stored.profile.methods,
+                build_methods(&restarted_wallet, &state.network)
+            );
+            assert!(!stored.profile.methods.is_empty());
+            assert!(profile_response(&state).unwrap().signed_profile.is_some());
+        }
+    }
+
+    #[test]
+    fn last_removal_recovers_wallet_after_crash_before_mirror_save_for_both_endpoints() {
+        for use_methods_endpoint in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let addr = test_devnet_onchain_address();
+            let (state, predecessor) =
+                setup_committed_local_profile(dir.path(), "alice@example.com", Some(addr.as_str()));
+            let db =
+                rusqlite::Connection::open(dir.path().join("satspath-transparency-v1.sqlite3"))
+                    .unwrap();
+            db.execute_batch(
+                "CREATE TRIGGER refuse_journal_cleanup BEFORE DELETE ON registration_wallet \
+                 BEGIN SELECT RAISE(ABORT,'injected cleanup failure'); END;",
+            )
+            .unwrap();
+
+            let req: ProfileUpdateRequest = serde_json::from_value(serde_json::json!({
+                "remove_methods": ["onchain"],
+            }))
+            .unwrap();
+            let err = if use_methods_endpoint {
+                update_profile_methods(&state, req).unwrap_err()
+            } else {
+                update_profile(&state, req).unwrap_err()
+            };
+            assert!(
+                err.to_string().contains("injected cleanup failure"),
+                "{err}"
+            );
+            db.execute_batch("DROP TRIGGER refuse_journal_cleanup")
+                .unwrap();
+
+            // Simulate crash right after SQLite commit and before wallet.json was saved.
+            save_wallet(dir.path(), &predecessor).unwrap();
+            let store = TransactionalTransparencyStore::open(dir.path()).unwrap();
+            let journal = store
+                .registration_wallet()
+                .unwrap()
+                .expect("local method removal must commit registration_wallet journal");
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(
+                    journal.predecessor_json.as_deref().unwrap()
+                )
+                .unwrap(),
+                serde_json::to_value(&predecessor).unwrap()
+            );
+
+            // Replay the daemon startup recovery + reconcile sequence.
+            crate::handlers::onboarding::recover_registration_wallet(&state).unwrap();
+            let mut restarted_wallet = load_wallet(dir.path()).unwrap();
+            reconcile_stored_profile(&state, &mut restarted_wallet).unwrap();
+
+            assert!(restarted_wallet.onchain_address.is_none());
+            assert!(store.registration_wallet().unwrap().is_none());
+            let stored = store
+                .profile("alice@example.com")
+                .unwrap()
+                .expect("profile must exist after recovery");
+            assert!(
+                !stored.profile.revoked,
+                "alias must never be revoked after recovering last method removal"
+            );
+            assert_eq!(stored.profile.sequence, Some(1));
+            assert!(stored.profile.methods.is_empty());
+            assert!(profile_response(&state).unwrap().signed_profile.is_some());
+        }
+    }
+
+    #[test]
+    fn local_method_update_recovery_preserves_manual_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, predecessor) =
+            setup_committed_local_profile(dir.path(), "alice@example.com", None);
+        let addr = test_devnet_onchain_address();
+        let db = rusqlite::Connection::open(dir.path().join("satspath-transparency-v1.sqlite3"))
+            .unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER refuse_journal_cleanup BEFORE DELETE ON registration_wallet \
+             BEGIN SELECT RAISE(ABORT,'injected cleanup failure'); END;",
+        )
+        .unwrap();
+
+        let req: ProfileUpdateRequest = serde_json::from_value(serde_json::json!({
+            "onchain_address": addr,
+        }))
+        .unwrap();
+        assert!(update_profile_methods(&state, req).is_err());
+        db.execute_batch("DROP TRIGGER refuse_journal_cleanup")
+            .unwrap();
+
+        let mut edited = predecessor;
+        edited.lightning_address = Some("manual-edit@example.net".to_string());
+        save_wallet(dir.path(), &edited).unwrap();
+        let wallet_path = crate::config::wallet_path(dir.path());
+        let edited_bytes = std::fs::read(&wallet_path).unwrap();
+
+        assert!(crate::handlers::onboarding::recover_registration_wallet(&state).is_err());
+        assert_eq!(std::fs::read(&wallet_path).unwrap(), edited_bytes);
+        let store = TransactionalTransparencyStore::open(dir.path()).unwrap();
+        assert!(store.registration_wallet().unwrap().is_some());
+    }
+
+    #[test]
+    fn remote_claim_method_update_skips_registration_wallet_and_preserves_operator_wallet() {
+        let dir = tempfile::tempdir().unwrap();
+        let alice_addr = test_devnet_onchain_address();
+        let (state, _) = setup_committed_local_profile(
+            dir.path(),
+            "alice@example.com",
+            Some(alice_addr.as_str()),
+        );
+        let operator_wallet_path = crate::config::wallet_path(dir.path());
+        let operator_bytes_before = std::fs::read(&operator_wallet_path).unwrap();
+
+        // Seed an authorized remote claimed receiver separate from the operator wallet.
+        let bob = generate_identity_keypair();
+        let bob_pub = hex::encode(bob.public_key.serialize());
+        save_identity_key(dir.path(), &bob.secret_key).unwrap();
+        let bob_addr = test_devnet_onchain_address();
+        let bob_wallet = WalletState {
+            alias: Some("bob@example.com".to_string()),
+            identity_pubkey: Some(bob_pub.clone()),
+            onchain_address: Some(bob_addr),
+            ..Default::default()
+        };
+        let t = now();
+        let bob_signed = sign_profile(
+            PaymentProfile {
+                sequence: Some(0),
+                alias: "bob@example.com".to_string(),
+                identity_pubkey: bob_pub.clone(),
+                methods: build_methods(&bob_wallet, "devnet"),
+                updated_at: t,
+                expires_at: Some(t + 30 * 86_400),
+                preferences: vec!["onchain".into()],
+                nonce: Some(satspath_core::crypto::generate_nonce()),
+                rotation: None,
+                method_verifications: vec![],
+                hybrid_pubkey: None,
+                pqc_required: false,
+                revoked: false,
+                recovery_policy: None,
+                recovery: None,
+            },
+            &bob.secret_key,
+        )
+        .unwrap();
+        let store = TransactionalTransparencyStore::open(dir.path()).unwrap();
+        let operator = load_or_create_transparency_operator(dir.path()).unwrap();
+        let mut bob_event = NameEvent {
+            version: 1,
+            identifier_hash: satspath_core::privacy::identifier_hash("bob@example.com"),
+            action: NameAction::Register,
+            identity_pubkey: bob_pub.clone(),
+            profile_hash: satspath_core::transparency::profile_hash(&bob_signed).unwrap(),
+            sequence: 0,
+            previous_event_hash: None,
+            created_at: t,
+            identifier_attestation_hash: None,
+            removed_method_hashes: vec![],
+            rotation: None,
+            recovery_policy: None,
+            recovery: None,
+            owner_signature: String::new(),
+        };
+        bob_event.sign(&bob.secret_key).unwrap();
+        let log = store.load_log().unwrap();
+        let candidate = log.prepare_append(bob_event.clone(), &bob_signed).unwrap();
+        let checkpoint = candidate.prepare_checkpoint(&operator).unwrap();
+        store
+            .commit_profile_event_checkpoint(
+                "bob@example.com",
+                &bob_signed,
+                &bob_event,
+                &checkpoint,
+            )
+            .unwrap();
+
+        let claim = satspath_core::InviteRecord {
+            invite_id: "inv-bob-1".to_string(),
+            identifier_hash: satspath_core::privacy::identifier_hash("bob@example.com"),
+            display_hint: "b***@example.com".to_string(),
+            amount_sats: 10_000,
+            memo: None,
+            sender_fingerprint: "00000000".to_string(),
+            status: satspath_core::InviteStatus::ClaimedWithPublicProfile,
+            created_at: t - 60,
+            expires_at: t + 3600,
+            sender_pubkey: None,
+            sender_signature: None,
+            claimed_at: Some(t - 10),
+            claimed_profile_pubkey: Some(bob_pub),
+        };
+        let db = rusqlite::Connection::open(dir.path().join("satspath-transparency-v1.sqlite3"))
+            .unwrap();
+        db.execute(
+            "INSERT INTO claimed_invites(invite_id,invite_json) VALUES (?1,?2)",
+            rusqlite::params![claim.invite_id, serde_json::to_string(&claim).unwrap()],
+        )
+        .unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER refuse_remote_journal BEFORE INSERT ON registration_wallet \
+             BEGIN SELECT RAISE(ABORT,'remote claim must not write registration_wallet'); END;",
+        )
+        .unwrap();
+
+        let req: ProfileUpdateRequest = serde_json::from_value(serde_json::json!({
+            "alias": "bob@example.com",
+            "lightning_address": "bob@example.com",
+        }))
+        .unwrap();
+        let resp = update_profile_methods(&state, req).unwrap();
+        assert_eq!(resp.wallet.alias.as_deref(), Some("bob@example.com"));
+        assert_eq!(
+            resp.wallet.lightning_address.as_deref(),
+            Some("bob@example.com")
+        );
+        assert_eq!(
+            std::fs::read(&operator_wallet_path).unwrap(),
+            operator_bytes_before
+        );
+        assert!(store.registration_wallet().unwrap().is_none());
+        let bob_stored = store.profile("bob@example.com").unwrap().unwrap();
+        assert_eq!(bob_stored.profile.sequence, Some(1));
+        assert!(!bob_stored.profile.revoked);
     }
 }
