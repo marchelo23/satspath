@@ -237,6 +237,8 @@ pub(crate) struct MethodProofRequest {
     /// Optional local claimed profile; never changes the operator wallet.
     pub(crate) alias: Option<String>,
     pub(crate) verification: satspath_core::ownership::MethodVerification,
+    #[serde(default)]
+    pub(crate) verify_only: bool,
 }
 
 #[derive(Debug, Deserialize)]

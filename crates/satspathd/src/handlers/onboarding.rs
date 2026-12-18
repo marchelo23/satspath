@@ -26,21 +26,23 @@ use crate::{
 #[serde(deny_unknown_fields)]
 pub(crate) struct RegistrationRequest {
     pub alias: String,
-    #[serde(deserialize_with = "registration_methods")]
-    pub methods: ProfileUpdateRequest,
+    #[serde(default, deserialize_with = "registration_methods")]
+    pub methods: Option<ProfileUpdateRequest>,
     pub invite_id: Option<String>,
 }
 
 fn registration_methods<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<ProfileUpdateRequest, D::Error> {
+) -> std::result::Result<Option<ProfileUpdateRequest>, D::Error> {
     let value = Value::deserialize(deserializer)?;
     if value.get("alias").is_some() {
         return Err(serde::de::Error::custom(
             "methods must not contain a second alias, even null",
         ));
     }
-    serde_json::from_value(value).map_err(serde::de::Error::custom)
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
 }
 
 #[derive(Debug, Deserialize)]
@@ -84,17 +86,19 @@ impl PendingRegistration {
 }
 
 pub(crate) fn create_registration(state: &AppState, body: RegistrationRequest) -> Result<Value> {
-    ensure!(
-        body.methods.alias.is_none(),
-        "methods must not contain a second alias"
-    );
-    ensure!(
-        body.methods.lightning_address.is_some()
-            || body.methods.onchain_address.is_some()
-            || body.methods.silent_payment_address.is_some()
-            || (body.methods.ark_server.is_some() && body.methods.ark_pubkey.is_some()),
-        "registration requires an explicit receive method, not only removals or metadata"
-    );
+    if let Some(methods) = &body.methods {
+        ensure!(
+            methods.alias.is_none(),
+            "methods must not contain a second alias"
+        );
+        ensure!(
+            methods.lightning_address.is_some()
+                || methods.onchain_address.is_some()
+                || methods.silent_payment_address.is_some()
+                || (methods.ark_server.is_some() && methods.ark_pubkey.is_some()),
+            "registration requires an explicit receive method, not only removals or metadata"
+        );
+    }
     let alias = canonical_identifier(&body.alias);
     let name = satspath_core::bip353::parse_bip353_name(&alias)?;
     let url = format!(
@@ -124,11 +128,19 @@ pub(crate) fn create_registration(state: &AppState, body: RegistrationRequest) -
             ..WalletState::default()
         };
     }
-    apply_method_updates(&mut wallet, &state.network, body.methods, false)?;
-    ensure!(
-        !build_methods(&wallet, &state.network).is_empty(),
-        "at least one receive method is required"
-    );
+    let has_methods = body.methods.is_some();
+    if let Some(methods) = body.methods {
+        apply_method_updates(&mut wallet, &state.network, methods, false)?;
+        ensure!(
+            !build_methods(&wallet, &state.network).is_empty(),
+            "at least one receive method is required"
+        );
+    } else {
+        ensure!(
+            build_methods(&wallet, &state.network).is_empty(),
+            "identity reservation requires a wallet with no existing receive methods"
+        );
+    }
     let store = TransactionalTransparencyStore::open(&state.home)?;
     let invite = body
         .invite_id
@@ -171,7 +183,11 @@ pub(crate) fn create_registration(state: &AppState, body: RegistrationRequest) -
             updated_at: time,
             expires_at: Some(time + 30 * 86400),
             nonce: Some(generate_nonce()),
-            preferences: vec!["onchain".into()],
+            preferences: if has_methods {
+                vec!["onchain".into()]
+            } else {
+                vec![]
+            },
             rotation: None,
             recovery: None,
             recovery_policy: wallet.recovery_policy.clone(),
@@ -495,8 +511,19 @@ pub(crate) fn claimed_profile_wallet(state: &AppState, alias: &str) -> Result<Wa
                 wallet.onchain_pubkey = pubkey_hint.clone();
             }
             satspath_core::PaymentMethod::Lightning {
-                lightning_address, ..
-            } => wallet.lightning_address = lightning_address.clone(),
+                lightning_address,
+                receiver_pubkey,
+                bolt12,
+                ..
+            } => {
+                if lightning_address.is_some() {
+                    wallet.lightning_address = lightning_address.clone();
+                    wallet.lightning_receiver_pubkey = receiver_pubkey.clone();
+                }
+                if bolt12.is_some() {
+                    wallet.bolt12_offer = bolt12.clone();
+                }
+            }
             satspath_core::PaymentMethod::Ark {
                 server,
                 pubkey,

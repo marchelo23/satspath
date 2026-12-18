@@ -153,12 +153,36 @@ pub(crate) fn update_profile_methods(
     body: ProfileUpdateRequest,
 ) -> Result<ProfileResponse> {
     super::onboarding::recover_registration_wallet(state)?;
-    let mut wallet = load_or_create_identity(&state.home)?;
+    let mut wallet = load_wallet(&state.home)?;
+    let mut is_claimed = false;
+    if let Some(alias) = body.alias.as_deref() {
+        let alias = satspath_core::privacy::canonical_identifier(alias);
+        let operator_alias = wallet
+            .alias
+            .as_deref()
+            .map(satspath_core::privacy::canonical_identifier);
+        if operator_alias.as_deref() != Some(alias.as_str()) {
+            wallet = super::onboarding::claimed_profile_wallet(state, &alias)?;
+            is_claimed = true;
+        }
+    }
     if wallet.alias.is_none() {
-        anyhow::bail!("set alias first with PUT /v1/profile");
+        anyhow::bail!("register an alias first");
     }
     apply_method_updates(&mut wallet, &state.network, body, false)?;
     sign_and_store(&state.home, &mut wallet, &state.network)?;
+    if is_claimed {
+        let signed_profile = stored_profile(state, &wallet)?;
+        let signature_valid = signed_profile
+            .as_ref()
+            .map(verify_signed_profile)
+            .transpose()?;
+        return Ok(ProfileResponse {
+            wallet,
+            signed_profile,
+            signature_valid,
+        });
+    }
     save_wallet(&state.home, &wallet)?;
     profile_response(state)
 }
@@ -203,7 +227,6 @@ pub(crate) fn apply_method_updates(
             "onchain" => {
                 wallet.onchain_address = None;
                 wallet.onchain_pubkey = None;
-                wallet.silent_payment_address = None;
             }
             "silent_payment" => wallet.silent_payment_address = None,
             "ark" => {
@@ -232,6 +255,9 @@ pub(crate) fn apply_method_updates(
     }
     if let Some(addr) = body.onchain_address {
         validate_bitcoin_address(&addr, crate::types::bitcoin_network(network))?;
+        if wallet.onchain_address.as_deref() != Some(&addr) {
+            wallet.onchain_pubkey = None;
+        }
         wallet.onchain_address = Some(addr);
     }
     if let Some(pubkey) = body.onchain_pubkey {
@@ -432,6 +458,13 @@ pub(crate) fn attach_method_proof_with_page(
     }) {
         anyhow::bail!("proof replay or stale renewal: issuance must advance");
     }
+    if body.verify_only {
+        return Ok(ProfileResponse {
+            wallet,
+            signed_profile: Some(existing),
+            signature_valid: Some(true),
+        });
+    }
     store_current_profile_with_proof(
         &state.home,
         &mut wallet,
@@ -507,12 +540,15 @@ fn store_current_profile_with_proof(
         .ok_or_else(|| anyhow::anyhow!("identity is not initialized"))?;
     let methods = build_methods(wallet, network);
     let revoked = methods.is_empty() && revoke_if_empty;
-    if methods.is_empty() && !revoked {
-        anyhow::bail!("profile needs at least one public receive method");
-    }
 
     let store = TransactionalTransparencyStore::open(home)?;
     let existing = store.profile(&alias)?;
+    let has_existing_live_profile = existing
+        .as_ref()
+        .is_some_and(|old| !old.profile.revoked && old.profile.identity_pubkey == identity_pubkey);
+    if methods.is_empty() && !revoked && !has_existing_live_profile {
+        anyhow::bail!("profile needs at least one public receive method");
+    }
     let log = store.load_log()?;
     let history: Vec<_> = log
         .history(&satspath_core::privacy::identifier_hash(&alias))
@@ -547,6 +583,11 @@ fn store_current_profile_with_proof(
     if let Some(proof) = verification {
         satspath_core::upsert_method_verification(&mut method_verifications, proof);
     }
+    let preferences = if methods.is_empty() {
+        Vec::new()
+    } else {
+        vec!["lightning".into(), "ark".into(), "onchain".into()]
+    };
     let profile = PaymentProfile {
         sequence: Some(next_sequence),
         alias: alias.clone(),
@@ -554,7 +595,7 @@ fn store_current_profile_with_proof(
         methods,
         updated_at: t,
         expires_at: Some(t + 30 * 24 * 3600), // default 30-day expiry per spec section 28
-        preferences: vec!["lightning".into(), "ark".into(), "onchain".into()],
+        preferences,
         nonce: Some(satspath_core::crypto::generate_nonce()),
         rotation: None,
         method_verifications,
@@ -1733,6 +1774,7 @@ mod tests {
         let resp = attach_method_proof(
             &state,
             MethodProofRequest {
+                verify_only: false,
                 alias: Some("alice@example.com".to_string()),
                 verification: proof,
             },

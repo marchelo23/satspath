@@ -659,12 +659,20 @@ pub(crate) async fn handle_request(mut request: Request, state: &AppState) -> Re
             match read_json::<MethodProofRequest>(&mut request, state) {
                 Ok(body) => match fetch_lightning_method_proof_page(state, &body).await {
                     Ok(page) => {
+                        let verify_only = body.verify_only;
                         let _guard = state.mutation_lock.lock().await;
                         let result = match page.as_deref() {
                             Some(page) => attach_method_proof_with_page(state, body, Some(page)),
                             None => attach_method_proof(state, body),
                         };
                         match result {
+                            Ok(_resp) if verify_only => json_response(
+                                StatusCode(200),
+                                &serde_json::json!({
+                                    "verified": true,
+                                    "activated": false,
+                                }),
+                            ),
                             Ok(resp) => json_response(StatusCode(200), &resp),
                             Err(error) => json_error(StatusCode(400), error),
                         }

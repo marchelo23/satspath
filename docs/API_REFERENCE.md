@@ -418,7 +418,31 @@ curl -s http://127.0.0.1:9737/v1/status
 
 ### Publish a receiving profile
 
-Start a clean daemon home **without** mock flags. Supply a valid receive address
+Start a clean daemon home **without** mock flags. To reserve a name, send
+`{"alias":"alice@example.com"}` to `POST /v1/onboarding/challenge` and follow the
+same HTTPS verification steps below. Omit `methods` entirely. A null or empty
+object is invalid. An alias-only registration refuses to import existing
+destinations. The signed profile has an empty list of methods and no payable
+route. The authorization body makes the name and public identity visible
+during verification. It can also expose any destinations supplied at signup.
+
+After registration, add one destination at a time through
+`POST /v1/profile/methods`. For a separate local invite claim include its
+`alias` on both method and proof requests. To check a public proof first,
+send `{"verification": <MethodVerification>, "verify_only": true}` to
+`POST /v1/profile/methods/proof`. A successful check returns
+`{"verified":true,"activated":false}`. Lightning checks still retrieve the
+ownership page. To activate this method submit the same proof with
+`verify_only: false` or omit that flag. The daemon repeats all checks.
+Routing still requires current evidence and the usual payer policy.
+
+Updating an address invalidates its previous proof immediately. Unchanged
+methods keep their proofs. Use `{"remove_methods":["onchain"]}` to remove
+a destination. Removing the last method keeps the identity registered and
+leaves no payable routes. Keep the identity key and renew expiring grants.
+Refresh any externally hosted profile after edits so clients see the change.
+
+To include destinations during registration, supply a valid receive address
 for the configured network. The initial real mechanism is administrator control
 of the alias domain through HTTPS, **not mailbox verification or DNSSEC**. Aliases
 must follow the ASCII BIP-353 name syntax. Existing aliases/history cannot be

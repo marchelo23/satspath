@@ -49,12 +49,15 @@ test('expired registration and claim challenges request a fresh authorization', 
     const handler = html.match(new RegExp(`\\$\\("${button}"\\)\\.addEventListener\\("click", async \\(\\) => \\{([\\s\\S]*?)\\n  \\}\\);`));
     assert.ok(handler, `${button} handler exists`);
     const source = handler[1];
-    const candidateDeclaration = source.match(/const candidate = JSON\.stringify\((\{[^;]+\})\);/);
-    assert.ok(candidateDeclaration, `${button} constructs its candidate from an object`);
+    const candidateDeclaration = source.match(/const challengeRequest = ([^;]+);/);
+    assert.ok(candidateDeclaration);
+    assert.ok(source.includes('const candidate = JSON.stringify(challengeRequest)'));
+    const setup = 'const hasMethods = ' + source.match(/const hasMethods = ([^;]+);/)[1] +
+      '; const challengeRequest = ' + candidateDeclaration[1] + '; ';
     const methods = { onchain_address: 'independent-destination' };
     const payload = { lightning_address: 'registration@example.com' };
     const expectedMethods = button === 'p-save' ? payload : methods;
-    const candidateObject = new Function('alias', 'payload', 'methods', 'invite_id', `return (${candidateDeclaration[1]});`);
+    const candidateObject = new Function('alias', 'payload', 'methods', 'invite_id', `${setup} return challengeRequest;`);
     assert.deepEqual(candidateObject('alice@example.com', payload, methods, 'invite-1').methods, expectedMethods,
       `${button} binds the receive methods into the candidate`);
     const declaration = source.match(new RegExp(`const verifying = ${name}([\\s\\S]*?);`));
@@ -79,7 +82,10 @@ test('expired registration and claim challenges request a fresh authorization', 
     assert.match(request[2], new RegExp(`body: JSON\\.stringify\\(${bodyVariable}\\)`));
     const bodyDeclaration = source.match(new RegExp(`const ${bodyVariable} = (verifying[\\s\\S]*?);`));
     assert.ok(bodyDeclaration, `${button} constructs the selected request body`);
-    const body = new Function('verifying', 'alias', name, 'payload', 'methods', 'invite_id', `return (${bodyDeclaration[1]});`);
+    const body = new Function('verifying', 'alias', name, 'payload', 'methods', 'invite_id', `${setup} return (${bodyDeclaration[1]});`);
+    const empty = { lightning_address: undefined, onchain_address: undefined };
+    assert.deepEqual(body(false, 'alice@example.com', null, empty, empty, 'invite-1'),
+      { ...(button === 'c-claim-go' ? { invite_id: 'invite-1' } : {}), alias: 'alice@example.com' });
     const pending = { challenge_id: `${button}-server-challenge` };
     assert.deepEqual(body(true, 'alice@example.com', pending, payload, methods, 'invite-1'),
       { alias: 'alice@example.com', challenge_id: pending.challenge_id }, `${button} verifies the stored challenge`);
@@ -188,6 +194,8 @@ async function notificationHarness(apiFetch) {
   const show = el => { el.classList.remove('hidden'); el.classList.add('show'); };
   const create = new Function('$', 'authInput', 'apiFetch', 'hide', 'show', 'esc', 'fillSend', 'dismissNotification', `
     let notificationGeneration = 0;
+    let proofRequestGeneration = 0;
+    const clearVerifiedMethodProof = () => {};
     const paymentRequests = { lock() {} };
     const lock = () => { ${onLock[1]} };
     const loadNotifications = async () => { ${loader[1]} };
@@ -246,4 +254,40 @@ test('dashboard uses only the centralized helper and no persistent token storage
   assert.match(html, /type="password"/);
   assert.match(html, /authInput\.value = ''; \/\/ Clear/);
   assert.doesNotMatch(html + module, new RegExp(adminToken));
+});
+
+test('method check does not activate and edits invalidate the checked proof', async () => {
+  const html = await readFile(new URL('../src/index.html', import.meta.url), 'utf8');
+  const controls = new Map();
+  const $ = id => {
+    if (!controls.has(id)) controls.set(id, {
+      value: '', disabled: true, addEventListener(type, handler) { this[type] = handler; },
+    });
+    return controls.get(id);
+  };
+  const requests = [];
+  const apiFetch = async (path, options) => {
+    assert.equal(path, '/v1/profile/methods/proof');
+    const body = JSON.parse(options.body);
+    requests.push(body);
+    return { ok: true, json: async () => body.verify_only
+      ? { verified: true, activated: false } : { signed_profile: {} } };
+  };
+  const state = html.slice(html.indexOf('  let verifiedMethodProof'), html.indexOf('  let paymentRequests;'));
+  const handlers = html.slice(html.indexOf('  const invalidateProofCheck ='), html.indexOf('  $("p-broadcast").addEventListener'));
+  const mount = new Function('$', 'apiFetch', 'hide', 'show', 'window', state + handlers);
+  mount($, apiFetch, () => {}, () => {}, { confirm: () => true });
+  const field = $('p-proof-json'), activate = $('p-proof-activate');
+  field.value = JSON.stringify({ method_descriptor: 'onchain:example', status: {status: 'Verified'} });
+  await $('p-proof-verify').click();
+  assert.equal(activate.disabled, false);
+  assert.deepEqual(requests.map(r => r.verify_only), [true]);
+  field.input();
+  assert.equal(activate.disabled, true);
+  await activate.click();
+  assert.equal(requests.length, 1);
+  await $('p-proof-verify').click();
+  await activate.click();
+  assert.deepEqual(requests.map(r => r.verify_only), [true, true, false]);
+  assert.equal(activate.disabled, true);
 });
