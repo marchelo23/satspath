@@ -227,7 +227,7 @@ pub(crate) async fn remote_quote_response_with_allowlist(
         .iter()
         .find(|method| matches!(method, PaymentMethod::Ark { .. }))
         .ok_or_else(|| anyhow::anyhow!("local sender has no configured Ark method"))?;
-    let (sender_ark_server, sender_ark_address) =
+    let (sender_ark_server, sender_ark_address, _) =
         extract_mainnet_ark_method(sender_ark_method, current_time, "local sender")?;
     let (sender_mainnet, sender_operator_xonly, _) = decode_ark_address(sender_ark_address)?;
     ensure!(
@@ -282,7 +282,7 @@ pub(crate) async fn remote_quote_response_with_allowlist(
         "remote profile sequence {sequence} is below caller min_sequence {}",
         body.min_sequence
     );
-    let recipient_expires_at = require_profile_expiry(remote_profile, verify_time, "remote")?;
+    require_profile_expiry(remote_profile, verify_time, "remote")?;
     validate_public_profile(remote_profile)?;
     let canonical_bytes = canonical_profile_bytes(remote_profile)?;
     assert_no_private_material(
@@ -302,7 +302,13 @@ pub(crate) async fn remote_quote_response_with_allowlist(
     );
     let matching_ark_methods: Vec<&PaymentMethod> = recipient_ark_methods
         .into_iter()
-        .filter(|method| matches!(method, PaymentMethod::Ark { server, .. } if server == sender_ark_server))
+        .filter(|method| {
+            matches!(
+                method,
+                PaymentMethod::Ark { server, .. }
+                    if validate_ark_origin(server).ok().as_deref() == Some(sender_ark_server.as_str())
+            )
+        })
         .collect();
     ensure!(
         !matching_ark_methods.is_empty(),
@@ -313,15 +319,8 @@ pub(crate) async fn remote_quote_response_with_allowlist(
         "remote profile contains ambiguous Ark methods for the same server"
     );
     let recipient_ark_method = matching_ark_methods[0];
-    let (recipient_ark_server, recipient_ark_address) =
+    let (recipient_ark_server, recipient_ark_address, recipient_ark_pubkey) =
         extract_mainnet_ark_method(recipient_ark_method, verify_time, "remote recipient")?;
-    let PaymentMethod::Ark {
-        pubkey: recipient_ark_pubkey,
-        ..
-    } = recipient_ark_method
-    else {
-        unreachable!("filtered to PaymentMethod::Ark");
-    };
     let (recipient_mainnet, recipient_operator_xonly, _) =
         decode_ark_address(recipient_ark_address)?;
     ensure!(
@@ -333,8 +332,7 @@ pub(crate) async fn remote_quote_response_with_allowlist(
         "remote recipient Ark operator does not match caller trusted_ark_operator_pubkey"
     );
 
-    let (recipient_ark_ownership_verified, recipient_ark_ownership_tier) =
-        verify_recipient_ark_ownership(remote_profile, recipient_ark_method, verify_time)?;
+    let _ = verify_recipient_ark_ownership(remote_profile, recipient_ark_method, verify_time)?;
 
     // 8. Live mainnet ASP discovery against the matched sender/recipient ASP origin,
     //    enforcing the independent operator pin and SDK VTXO minimum/maximum bounds.
@@ -360,6 +358,29 @@ pub(crate) async fn remote_quote_response_with_allowlist(
     validate_ark_asp(sender_ark_address, asp_info)
         .context("local sender Ark address failed live ASP binding")?;
     discovery.validate_vtxo_amount(body.amount_sats)?;
+
+    // Recheck expiry after ASP discovery so evidence that expired in flight cannot pass.
+    let post_asp_time = now();
+    require_profile_expiry(sender_profile, post_asp_time, "local sender")?;
+    ensure_ark_method_not_expired(sender_ark_method, post_asp_time, "local sender")?;
+    if sender_ark_ownership_verified {
+        ensure!(
+            matches!(
+                evaluate_method_trust_for_profile(
+                    sender_profile,
+                    sender_ark_method,
+                    post_asp_time,
+                    None
+                ),
+                MethodTrust::Verified(TrustTier::Cryptographic)
+            ),
+            "local sender Ark ownership proof is no longer valid"
+        );
+    }
+    let recipient_expires_at = require_profile_expiry(remote_profile, post_asp_time, "remote")?;
+    ensure_ark_method_not_expired(recipient_ark_method, post_asp_time, "remote recipient")?;
+    let (recipient_ark_ownership_verified, recipient_ark_ownership_tier) =
+        verify_recipient_ark_ownership(remote_profile, recipient_ark_method, post_asp_time)?;
 
     // 9. Build non-payable, no-fallback, unknown-fee structured preview.
     let mut warnings = vec![
@@ -389,7 +410,7 @@ pub(crate) async fn remote_quote_response_with_allowlist(
         sender: RemoteQuoteSender {
             alias: local_alias.to_string(),
             identity_fingerprint: fingerprint_pubkey(&sender_profile.identity_pubkey)?,
-            ark_server: sender_ark_server.to_string(),
+            ark_server: sender_ark_server.clone(),
             ark_operator_xonly: sender_operator_xonly.to_string(),
         },
         recipient: RemoteQuoteRecipient {
@@ -399,11 +420,11 @@ pub(crate) async fn remote_quote_response_with_allowlist(
             identity_fingerprint: fingerprint_pubkey(&remote_profile.identity_pubkey)?,
             sequence,
             expires_at: Some(recipient_expires_at),
-            ark_server: recipient_ark_server.to_string(),
-            ark_pubkey: recipient_ark_pubkey.clone(),
+            ark_server: recipient_ark_server,
+            ark_pubkey: recipient_ark_pubkey,
         },
         ark: RemoteQuoteArkDiscovery {
-            server: sender_ark_server.to_string(),
+            server: sender_ark_server,
             network: asp_info.network.clone(),
             operator_pubkey: asp_info.pubkey.clone(),
             operator_xonly: pinned_operator_xonly.to_string(),
@@ -487,9 +508,17 @@ fn parse_compressed_pubkey(pubkey_hex: &str) -> Result<PublicKey> {
     PublicKey::from_slice(&bytes).context("invalid compressed secp256k1 public key")
 }
 
-fn validate_ark_origin(origin: &str) -> Result<()> {
+fn validate_ark_origin(origin: &str) -> Result<String> {
     ensure!(
         origin == origin.trim() && !origin.is_empty(),
+        "Ark ASP server must be a plain HTTPS origin"
+    );
+    let (_, authority) = origin
+        .split_once("://")
+        .context("missing Ark ASP authority")?;
+    let authority = authority.strip_suffix('/').unwrap_or(authority);
+    ensure!(
+        !authority.contains(['/', '\\', '@']) && !authority.chars().any(char::is_control),
         "Ark ASP server must be a plain HTTPS origin"
     );
     validate_ark_server_url(origin)?;
@@ -502,10 +531,24 @@ fn validate_ark_origin(origin: &str) -> Result<()> {
             && parsed.password().is_none()
             && parsed.query().is_none()
             && parsed.fragment().is_none()
-            && parsed.path() == "/"
-            && !origin.ends_with('/'),
+            && parsed.path() == "/",
         "Ark ASP server must be a plain HTTPS domain origin without path, query, fragment, or credentials"
     );
+    Ok(parsed.origin().ascii_serialization())
+}
+
+fn ensure_ark_method_not_expired(
+    method: &PaymentMethod,
+    current_time: i64,
+    role: &str,
+) -> Result<()> {
+    if let PaymentMethod::Ark {
+        expires_at: Some(exp),
+        ..
+    } = method
+    {
+        ensure!(*exp > current_time, "{role} Ark method expired");
+    }
     Ok(())
 }
 
@@ -513,31 +556,34 @@ fn extract_mainnet_ark_method<'a>(
     method: &'a PaymentMethod,
     current_time: i64,
     role: &str,
-) -> Result<(&'a str, &'a str)> {
+) -> Result<(String, &'a str, String)> {
     let PaymentMethod::Ark {
         server,
         pubkey,
         vtxo_pointer,
         opaque_uri: Some(address),
-        expires_at,
         ..
     } = method
     else {
         bail!("{role} Ark method requires a wallet-generated mainnet Ark address");
     };
-    validate_ark_origin(server).with_context(|| format!("{role} Ark server invalid"))?;
-    validate_compressed_pubkey(pubkey).with_context(|| format!("{role} Ark pubkey invalid"))?;
+    let canonical_server =
+        validate_ark_origin(server).with_context(|| format!("{role} Ark server invalid"))?;
+    let parsed_pubkey =
+        parse_compressed_pubkey(pubkey).with_context(|| format!("{role} Ark pubkey invalid"))?;
     ensure!(
         vtxo_pointer.is_none(),
         "{role} Ark method must not carry an unsupported VTXO pointer"
     );
-    if let Some(exp) = expires_at {
-        ensure!(*exp > current_time, "{role} Ark method expired");
-    }
+    ensure_ark_method_not_expired(method, current_time, role)?;
     // Reuse the router's canonical Ark address/key/network binding validation without emitting it.
     ark_receive_payload(method, "mainnet", None)
         .with_context(|| format!("{role} Ark method failed mainnet binding validation"))?;
-    Ok((server.as_str(), address.as_str()))
+    Ok((
+        canonical_server,
+        address.as_str(),
+        hex::encode(parsed_pubkey.serialize()),
+    ))
 }
 
 fn require_profile_expiry(
@@ -781,6 +827,7 @@ mod tests {
         status: Arc<Mutex<u16>>,
         body: Arc<Mutex<String>>,
         redirect_to: Arc<Mutex<Option<String>>>,
+        delay: Arc<Mutex<Duration>>,
         stop: Arc<AtomicBool>,
         thread: Option<std::thread::JoinHandle<()>>,
     }
@@ -802,11 +849,13 @@ mod tests {
             let status = Arc::new(Mutex::new(200u16));
             let body = Arc::new(Mutex::new(initial_body));
             let redirect_to = Arc::new(Mutex::new(None::<String>));
+            let delay = Arc::new(Mutex::new(Duration::ZERO));
             let stop = Arc::new(AtomicBool::new(false));
-            let (st, bd, rd, done) = (
+            let (st, bd, rd, dl, done) = (
                 status.clone(),
                 body.clone(),
                 redirect_to.clone(),
+                delay.clone(),
                 stop.clone(),
             );
             let thread = std::thread::spawn(move || {
@@ -817,6 +866,10 @@ mod tests {
                                 tiny_http::Response::from_string("not found").with_status_code(404),
                             );
                             continue;
+                        }
+                        let wait = *dl.lock().unwrap();
+                        if !wait.is_zero() {
+                            std::thread::sleep(wait);
                         }
                         let code = *st.lock().unwrap();
                         let text = bd.lock().unwrap().clone();
@@ -837,6 +890,7 @@ mod tests {
                 status,
                 body,
                 redirect_to,
+                delay,
                 stop,
                 thread: Some(thread),
             }
@@ -844,6 +898,10 @@ mod tests {
 
         fn set_body(&self, body: String) {
             *self.body.lock().unwrap() = body;
+        }
+
+        fn set_delay(&self, delay: Duration) {
+            *self.delay.lock().unwrap() = delay;
         }
 
         fn set_redirect(&self, status: u16, location: &str) {
@@ -1704,5 +1762,100 @@ mod tests {
 
         server.unblock();
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn matches_equivalent_ark_origins_and_serializes_lowercase_receiver_pubkey() {
+        assert_eq!(
+            validate_ark_origin("https://asp.example/").unwrap(),
+            ASP_ORIGIN
+        );
+        assert_eq!(
+            validate_ark_origin("https://asp.example:443").unwrap(),
+            ASP_ORIGIN
+        );
+        assert_eq!(
+            validate_ark_origin("https://ASP.EXAMPLE:443/").unwrap(),
+            ASP_ORIGIN
+        );
+        assert!(validate_ark_origin("https://asp.example/v1").is_err());
+        assert!(validate_ark_origin("https://asp.example/v1/../").is_err());
+
+        let fx = Fixture::new();
+        let mut wallet = load_wallet(&fx.state.home).unwrap();
+        wallet.ark_server = Some("https://asp.example/".into());
+        sign_and_store(&fx.state.home, &mut wallet, "mainnet").unwrap();
+        save_wallet(&fx.state.home, &wallet).unwrap();
+
+        let expected_lower_pubkey = hex::encode(fx.recipient_ark.public_key.serialize());
+        let mut remote = Fixture::make_signed_profile(
+            RECIPIENT_ALIAS,
+            &fx.recipient_id,
+            &fx.recipient_ark,
+            &fx.operator,
+            "https://asp.example:443",
+            "ark",
+            Some(3),
+            Some(now() + 3_600),
+            false,
+            false,
+        );
+        if let PaymentMethod::Ark { pubkey, .. } = &mut remote.profile.methods[0] {
+            *pubkey = expected_lower_pubkey.to_ascii_uppercase();
+        }
+        let signed = sign_profile(remote.profile, &fx.recipient_id.secret_key).unwrap();
+        fx.profile_server
+            .set_body(serde_json::to_string(&signed).unwrap());
+
+        let preview =
+            remote_quote_response_with_allowlist(&fx.state, fx.request(), &fx.allowlist())
+                .await
+                .unwrap();
+        assert_eq!(preview.sender.ark_server, ASP_ORIGIN);
+        assert_eq!(preview.recipient.ark_server, ASP_ORIGIN);
+        assert_eq!(preview.ark.server, ASP_ORIGIN);
+        assert_eq!(preview.recipient.ark_pubkey, expected_lower_pubkey);
+        assert!(!preview.proofs.preview_ready);
+    }
+
+    #[tokio::test]
+    async fn rejects_recipient_ownership_proof_expiring_during_asp_discovery() {
+        let fx = Fixture::new();
+        fx.asp_server.set_delay(Duration::from_millis(1_200));
+
+        let mut remote = Fixture::make_signed_profile(
+            RECIPIENT_ALIAS,
+            &fx.recipient_id,
+            &fx.recipient_ark,
+            &fx.operator,
+            ASP_ORIGIN,
+            "ark",
+            Some(3),
+            Some(now() + 3_600),
+            false,
+            false,
+        );
+        let t = now();
+        let short_lived = build_signature_attestation(
+            &remote.profile.methods[0],
+            &remote.profile.identity_pubkey,
+            ProofType::ArkPubkeySignature,
+            &fx.recipient_ark.secret_key,
+            t - 10,
+            Some(t + 1),
+        )
+        .unwrap();
+        remote.profile.method_verifications.push(short_lived);
+        let signed = sign_profile(remote.profile, &fx.recipient_id.secret_key).unwrap();
+        fx.profile_server
+            .set_body(serde_json::to_string(&signed).unwrap());
+
+        let err = remote_quote_response_with_allowlist(&fx.state, fx.request(), &fx.allowlist())
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("ownership proof expired"),
+            "unexpected error: {err:#}"
+        );
     }
 }

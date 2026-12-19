@@ -443,12 +443,15 @@ and profile.
 
 The signed-profile browser build also exposes
 `ChainResolver.prepare_lightning_handoff_async(request, identityPin, receiverPin)`.
-The profile, ownership and LNURL endpoints require CORS. The invoice callback
-uses the same HTTPS origin as the Lightning Address metadata, except on mainnet
-for `<user>@blink.sv` where the callback must be
-`https://lnurl.blink.sv/lnurlp/blink.sv/<user>/invoice` (with a matching
-`text/identifier` metadata entry and a 1-64 character ASCII alphanumeric, `_`,
-or `-` username). Rust and WASM apply the same proof and signed BOLT11 checks.
+The profile, ownership and LNURL endpoints require CORS. In WASM, the invoice
+callback uses the same HTTPS origin as the Lightning Address metadata, except on
+mainnet for `<user>@blink.sv` where the WASM metadata validator requires the
+exact callback `https://lnurl.blink.sv/lnurlp/blink.sv/<user>/invoice`, a
+matching `text/identifier` metadata entry, and a 1-64 character ASCII
+alphanumeric, `_`, or `-` username before requesting an invoice (rejecting
+metadata that omits a matching `text/identifier`). Native Rust does not run that
+Blink metadata validator. It requests the invoice and then applies the same
+proof and signed BOLT11 checks as WASM.
 
 ```typescript
 import init, {

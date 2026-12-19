@@ -30,20 +30,21 @@ export function createArkadeOwnershipAdapter(sdk) {
     const { signedProfile, expectedAlias, expectedIdentityPubkey, rail, wallet, operatorPubkey, sequence, requestConsent, ttlSeconds } = opts;
     const ttl = ttlSeconds === undefined ? DEFAULT_ARKADE_OWNERSHIP_TTL_SECS : ttlSeconds;
     const addrReader = rail === "ark" ? wallet?.getAddress : rail === "onchain" ? wallet?.getBoardingAddress : null;
+    const identity = wallet?.identity;
     if (
       !isObj(signedProfile) || !isCleanStr(expectedAlias) || !ASCII_ALIAS.test(expectedAlias) ||
       typeof expectedIdentityPubkey !== "string" || !HEX_COMPRESSED.test(expectedIdentityPubkey) ||
       typeof operatorPubkey !== "string" || !HEX_XONLY.test(operatorPubkey) ||
       !isPosInt(sequence) || sequence > 0xffff_ffff || typeof requestConsent !== "function" ||
       !isPosInt(ttl) || ttl > MAX_ARKADE_OWNERSHIP_TTL_SECS ||
-      !isObj(wallet) || !isObj(wallet.identity) || typeof addrReader !== "function" ||
-      typeof wallet.identity.xOnlyPublicKey !== "function" || typeof wallet.identity.signMessage !== "function"
+      !isObj(wallet) || !isObj(identity) || typeof addrReader !== "function" ||
+      typeof identity.xOnlyPublicKey !== "function" || typeof identity.signMessage !== "function"
     ) fail("input");
 
     let walletAddress, walletSignerPubkey;
     try {
       walletAddress = await addrReader.call(wallet);
-      const xOnly = await wallet.identity.xOnlyPublicKey();
+      const xOnly = await identity.xOnlyPublicKey();
       if (!isCleanStr(walletAddress) || !(xOnly instanceof Uint8Array) || xOnly.length !== 32) fail("wallet");
       walletSignerPubkey = toHex(xOnly);
     } catch { fail("wallet"); }
@@ -87,6 +88,9 @@ export function createArkadeOwnershipAdapter(sdk) {
     } catch { fail("digest"); }
     if (digestBytes.length !== 32 || toHex(digestBytes) !== ch.digest_hex) fail("digest");
 
+    const beforeConsent = currentNowSec();
+    if (!isPosInt(beforeConsent) || ch.verified_at > beforeConsent || beforeConsent >= ch.expires_at) fail("challenge");
+
     let approved;
     try {
       approved = await requestConsent(Object.freeze({
@@ -102,7 +106,8 @@ export function createArkadeOwnershipAdapter(sdk) {
 
     let signature;
     try {
-      const sigBytes = await wallet.identity.signMessage(new Uint8Array(digestBytes), "schnorr");
+      if (wallet.identity !== identity) fail("sign");
+      const sigBytes = await identity.signMessage(new Uint8Array(digestBytes), "schnorr");
       if (!(sigBytes instanceof Uint8Array) || sigBytes.length !== 64) fail("sign");
       signature = toHex(sigBytes);
     } catch { fail("sign"); }

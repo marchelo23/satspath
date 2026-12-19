@@ -53,9 +53,13 @@ const result = await ownership.proveOwnership({
 
 ## 2. Submit Signed Proof to the Daemon (`verify_only: true`)
 
+Serialize `result.verification` from the wallet host (for example, `JSON.stringify(result.verification)`) and export it into `VERIFICATION_JSON` before running the daemon submission commands below.
+
 Submit `result.verification` (the signed `MethodVerification` JSON) separately to `satspathd` with `verify_only: true` first so the daemon verifies the signature, two-leaf `DefaultVtxo` contract, expiry, and replay constraints without mutating the active profile or transparency log:
 
 ```bash
+export VERIFICATION_JSON='<output of JSON.stringify(result.verification)>'
+
 curl --fail-with-body -s -X POST http://127.0.0.1:9737/v1/profile/methods/proof \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \

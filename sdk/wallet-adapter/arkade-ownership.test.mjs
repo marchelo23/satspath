@@ -318,3 +318,69 @@ test("enforces short TTL, rejects nowSec and unknown inputs, bad wallet bytes, a
     await assert.rejects(() => createArkadeOwnershipAdapter(badAttach).proveOwnership(base), noLeak);
   });
 });
+
+test("rejects before requesting consent if challenge expires or clock moves back during digest", async () => {
+  await withMockedNow(NOW, async (clock) => {
+    const origDigest = globalThis.crypto.subtle.digest;
+    for (const delta of [1, -1]) {
+      clock.set(NOW);
+      const { sdk } = makeSdk();
+      const { wallet, counts } = makeWallet();
+      let consentCalls = 0;
+      globalThis.crypto.subtle.digest = async function (...args) {
+        clock.advance(delta);
+        return origDigest.apply(this, args);
+      };
+      try {
+        await assert.rejects(
+          () => createArkadeOwnershipAdapter(sdk).proveOwnership({
+            signedProfile: { profile: {} },
+            expectedAlias: "alice@example.com",
+            expectedIdentityPubkey: ID_PIN,
+            rail: "ark",
+            wallet,
+            operatorPubkey: OP_HEX,
+            sequence: 144,
+            ttlSeconds: 1,
+            requestConsent: async () => {
+              consentCalls += 1;
+              return true;
+            },
+          }),
+          noLeak,
+        );
+      } finally {
+        globalThis.crypto.subtle.digest = origDigest;
+      }
+      assert.equal(consentCalls, 0);
+      assert.equal(counts.sign, 0);
+    }
+  });
+});
+
+test("rejects without invoking either signer if wallet identity is replaced during consent", async () => {
+  await withMockedNow(NOW, async () => {
+    const { sdk } = makeSdk();
+    const { wallet, counts } = makeWallet();
+    const replacement = makeWallet({ xOnly: Uint8Array.from({ length: 32 }, (_, i) => i + 100) });
+    await assert.rejects(
+      () => createArkadeOwnershipAdapter(sdk).proveOwnership({
+        signedProfile: { profile: {} },
+        expectedAlias: "alice@example.com",
+        expectedIdentityPubkey: ID_PIN,
+        rail: "ark",
+        wallet,
+        operatorPubkey: OP_HEX,
+        sequence: 144,
+        ttlSeconds: 60,
+        requestConsent: async () => {
+          wallet.identity = replacement.wallet.identity;
+          return true;
+        },
+      }),
+      noLeak,
+    );
+    assert.equal(counts.sign, 0);
+    assert.equal(replacement.counts.sign, 0);
+  });
+});
