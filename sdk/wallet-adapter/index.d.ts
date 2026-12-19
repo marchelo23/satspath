@@ -202,3 +202,17 @@ export function chooseLowestFeePreview(input: LowestFeePreviewInput): LowestFeeP
 export function inspectArkadeLnurlMetadata(input: ArkadeLnurlMetadataInput): ArkadeLnurlMetadataResult;
 
 export * from "./arkade-ownership.js";
+
+/** Supply the trusted @arkade-os/sdk module and a fresh authenticated daemon response. */
+export function previewArkadeFee(
+  sdk: { readonly ArkAddress: unknown; readonly PaymentRouter: unknown; readonly arkRail: unknown },
+  preview: unknown,
+  maxFeeSats: number,
+): Promise<Readonly<{
+  amountSats: number;
+  feeSats: number;
+  totalSats: number;
+  withinCap: boolean;
+  source: "arkade-sdk-estimate";
+  canPay: false;
+}>>;

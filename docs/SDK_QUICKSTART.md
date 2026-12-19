@@ -513,3 +513,22 @@ run, then use `bin/verify-sdk-pair CARGO_DIR WASM_DIR EXPECTED_CHECKOUT_SHA`.
 The verifier checks both version and source SHA records, Cargo's embedded VCS
 metadata, the npm manifest and archive digests. The workflow artifacts record
 CI provenance for an unpublished rehearsal.
+
+### Estimate a direct Ark transfer
+
+Pass the fresh, authenticated response from the local daemon's
+`POST /v1/quote/remote` directly to the wallet adapter. Never accept a preview
+from a payment link or another untrusted source.
+
+```js
+import * as arkade from "@arkade-os/sdk";
+import { previewArkadeFee } from "@satspath/wasm/wallet";
+
+const estimate = await previewArkadeFee(arkade, remotePreview, 5);
+```
+
+Arkade SDK 0.5.24 quotes a static zero fee on its direct Ark rail. This
+estimate requires no wallet, checks no balance and selects no VTXOs.
+Keep it separate from verified wallet quotes and route selection. Even when
+`withinCap` is true, `canPay` stays false. Both ownership proofs and a
+wallet-confirmed final cost are still required for the pilot.

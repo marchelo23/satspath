@@ -581,3 +581,58 @@ export function inspectArkadeLnurlMetadata(input) {
 }
 
 export * from "./arkade-ownership.js";
+
+// Read-only Arkade SDK estimates from an authenticated daemon preview.
+const PROOFS = [
+  "recipient_profile_signature_verified",
+  "recipient_identity_pin_verified",
+  "recipient_sequence_verified",
+  "recipient_not_revoked",
+  "recipient_not_expired",
+  "sender_local_profile_verified",
+  "asp_operator_pin_verified",
+  "asp_live_discovery_verified",
+  "asp_sdk_bounds_verified",
+];
+
+function hexBytes(hex) {
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i += 1) bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return bytes;
+}
+
+export async function previewArkadeFee(sdk, preview, maxFeeSats) {
+  if (!sdk || !preview || typeof preview !== "object") throw new TypeError("invalid input");
+  if (!Number.isSafeInteger(maxFeeSats) || maxFeeSats < 0) throw new RangeError("invalid maxFeeSats");
+  const { network, mode, payable, rail, fallback_used, amount_sats: amount, proofs, ark, recipient } = preview;
+  if (network !== "mainnet" || mode !== "preview_only" || payable !== false || rail !== "ark" || fallback_used !== false) {
+    throw new Error("preview not eligible");
+  }
+  if (!Number.isSafeInteger(amount) || amount <= 0) throw new RangeError("invalid amount_sats");
+  if (!proofs || !PROOFS.every((k) => proofs[k] === true)) throw new Error("unverified proofs");
+  if (!ark || ark.amount_within_sdk_bounds !== true) throw new Error("amount outside sdk bounds");
+  const opHex = ark.operator_xonly;
+  const pkHex = recipient?.ark_pubkey;
+  if (typeof opHex !== "string" || !/^[0-9a-f]{64}$/.test(opHex)) throw new Error("invalid operator_xonly");
+  if (typeof pkHex !== "string" || !/^(02|03)[0-9a-f]{64}$/.test(pkHex)) throw new Error("invalid ark_pubkey");
+  const address = new sdk.ArkAddress(hexBytes(opHex), hexBytes(pkHex.slice(2)), "ark").encode();
+  const cap = maxFeeSats;
+  const router = new sdk.PaymentRouter({}).use(sdk.arkRail());
+  const options = await router.options({ raw: address, amount });
+  const arkOptions = Array.isArray(options) ? options.filter((o) => o && o.railId === "ark") : [];
+  if (arkOptions.length !== 1 || typeof arkOptions[0].quote !== "function") throw new Error("missing ark option");
+  const q = await arkOptions[0].quote();
+  if (!q || q.railId !== "ark" || q.amount !== amount) throw new Error("quote mismatch");
+  const feeSats = q.fee;
+  const totalSats = q.total;
+  if (!Number.isSafeInteger(feeSats) || feeSats < 0) throw new RangeError("invalid quote fee");
+  if (!Number.isSafeInteger(totalSats) || totalSats !== amount + feeSats) throw new RangeError("invalid quote total");
+  return Object.freeze({
+    amountSats: amount,
+    feeSats,
+    totalSats,
+    withinCap: feeSats <= cap,
+    source: "arkade-sdk-estimate",
+    canPay: false,
+  });
+}
