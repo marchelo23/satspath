@@ -89,7 +89,11 @@ struct Domain {
 
 impl Domain {
     fn start() -> Self {
-        let cert = rcgen::generate_simple_self_signed(vec!["example.com".into()]).unwrap();
+        Self::for_host("example.com", None)
+    }
+
+    fn for_host(host: &str, proof_file: Option<std::path::PathBuf>) -> Self {
+        let cert = rcgen::generate_simple_self_signed(vec![host.into()]).unwrap();
         let root = reqwest::Certificate::from_pem(cert.cert.pem().as_bytes()).unwrap();
         let server = tiny_http::Server::https(
             "127.0.0.1:0",
@@ -104,14 +108,14 @@ impl Domain {
             .timeout(Duration::from_secs(5))
             .redirect(reqwest::redirect::Policy::none())
             .add_root_certificate(root)
-            .resolve("example.com", server.server_addr().to_ip().unwrap())
+            .resolve(host, server.server_addr().to_ip().unwrap())
             .build()
             .unwrap();
         let untrusted_client = Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
             .redirect(reqwest::redirect::Policy::none())
-            .resolve("example.com", server.server_addr().to_ip().unwrap())
+            .resolve(host, server.server_addr().to_ip().unwrap())
             .build()
             .unwrap();
         let body = Arc::new(Mutex::new(String::new()));
@@ -124,8 +128,12 @@ impl Domain {
                     assert!(request
                         .url()
                         .starts_with("/.well-known/satspath/authorization/"));
-                    let response = tiny_http::Response::from_string(b.lock().unwrap().clone())
-                        .with_status_code(*s.lock().unwrap());
+                    let body = match &proof_file {
+                        Some(path) => std::fs::read_to_string(path).unwrap_or_default(),
+                        None => b.lock().unwrap().clone(),
+                    };
+                    let response =
+                        tiny_http::Response::from_string(body).with_status_code(*s.lock().unwrap());
                     let _ = request.respond(response);
                 }
             }
@@ -1489,4 +1497,301 @@ async fn real_domain_claim_is_atomic_separate_and_single_use() {
         denied["status"], "no_route",
         "corruption cannot authorize payment"
     );
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn methodless_onboarding_lifecycle_proofs_replacement_removal_and_restart() {
+    let domain = Domain::start();
+    let mut d = Daemon::start(domain.client.clone());
+
+    let (status, pending) = d
+        .post("/v1/onboarding/challenge", json!({"alias": ALIAS}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{pending}");
+    domain.publish(pending["body"].as_str().unwrap());
+
+    d.restart();
+    let (status, registered) = verify(&d, &pending["challenge_id"]).await;
+    assert_eq!(status, StatusCode::OK, "{registered}");
+
+    let signed: SignedPaymentProfile =
+        serde_json::from_value(registered["signed_profile"].clone()).unwrap();
+    let identity_pubkey = signed.profile.identity_pubkey.clone();
+    assert!(
+        signed.profile.methods.is_empty(),
+        "methodless registration must start with empty methods"
+    );
+    assert!(
+        !signed.profile.revoked,
+        "newly registered identity must not be revoked"
+    );
+
+    // Replay of the same challenge must be denied.
+    let (replay_status, replay_body) = verify(&d, &pending["challenge_id"]).await;
+    assert!(
+        replay_status.is_client_error(),
+        "replaying verified challenge must fail: {replay_status} {replay_body}"
+    );
+
+    // Quoting an identity with no methods must return no_route.
+    let quote_req = json!({"recipient": ALIAS, "amount_sats": 21_001});
+    let (_, quote_empty) = d.post("/v1/quote", quote_req.clone()).await;
+    assert_eq!(quote_empty["status"], "no_route", "{quote_empty}");
+
+    // Add an on-chain address; quote must remain no_route until ownership proof is attached.
+    let (status, added_onchain) = d
+        .post(
+            "/v1/profile/methods",
+            json!({"onchain_address": address(1)}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{added_onchain}");
+    let (_, quote_unproven) = d.post("/v1/quote", quote_req.clone()).await;
+    assert_eq!(
+        quote_unproven["status"], "no_route",
+        "unproven onchain method must not be routable: {quote_unproven}"
+    );
+
+    let after_onchain: SignedPaymentProfile =
+        serde_json::from_value(added_onchain["signed_profile"].clone()).unwrap();
+    let issued = now() - 1;
+    let proof = build_signature_attestation(
+        &after_onchain.profile.methods[0],
+        &after_onchain.profile.identity_pubkey,
+        ProofType::OnchainAddressSignature,
+        &secp256k1::SecretKey::from_slice(&[1; 32]).unwrap(),
+        issued,
+        Some(issued + 3600),
+    )
+    .unwrap();
+    let before_check = d.snapshot();
+    let (status, result) = d
+        .post(
+            "/v1/profile/methods/proof",
+            json!({"verification":proof,"verify_only":true}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result, json!({"verified":true,"activated":false}));
+    assert_eq!(before_check, d.snapshot());
+    let (_, still_empty) = d.post("/v1/quote", quote_req.clone()).await;
+    assert_eq!(still_empty["status"], "no_route");
+    let (status, attached) = d
+        .post("/v1/profile/methods/proof", json!({"verification": proof}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{attached}");
+
+    // Add a lightning address and verify the existing on-chain proof is preserved in read-only storage.
+    let (status, added_ln) = d
+        .post(
+            "/v1/profile/methods",
+            json!({"lightning_address": "test@example.com"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{added_ln}");
+
+    let stored_with_ln = TransactionalTransparencyStore::open_read_only(d.home.path())
+        .unwrap()
+        .profile(ALIAS)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored_with_ln.profile.methods.len(), 2);
+    assert_eq!(stored_with_ln.profile.method_verifications.len(), 1);
+    let (status, replaced) = d
+        .post(
+            "/v1/profile/methods",
+            json!({"onchain_address": address(2)}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{replaced}");
+    let stored_replaced = TransactionalTransparencyStore::open_read_only(d.home.path())
+        .unwrap()
+        .profile(ALIAS)
+        .unwrap()
+        .unwrap();
+    assert!(stored_replaced.profile.method_verifications.is_empty());
+    assert_ne!(
+        stored_replaced.profile.methods,
+        stored_with_ln.profile.methods
+    );
+    let (status, removed) = d
+        .post(
+            "/v1/profile/methods",
+            json!({"remove_methods": ["onchain", "lightning"]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{removed}");
+    let stored_empty = TransactionalTransparencyStore::open_read_only(d.home.path())
+        .unwrap()
+        .profile(ALIAS)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored_empty.profile.identity_pubkey, identity_pubkey);
+    assert!(stored_empty.profile.methods.is_empty());
+    assert!(!stored_empty.profile.revoked);
+
+    // Restart and confirm methods can be re-added under the same identity.
+    d.restart();
+    let (status, readded) = d
+        .post(
+            "/v1/profile/methods",
+            json!({"onchain_address": address(1)}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{readded}");
+    let stored_readded = TransactionalTransparencyStore::open_read_only(d.home.path())
+        .unwrap()
+        .profile(ALIAS)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored_readded.profile.identity_pubkey, identity_pubkey);
+    assert_eq!(stored_readded.profile.methods.len(), 1);
+    assert_eq!(
+        stored_readded.profile.methods,
+        after_onchain.profile.methods
+    );
+    assert!(!stored_readded.profile.revoked);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn methodless_onboarding_rejects_null_or_empty_methods_and_does_not_inherit_wallet() {
+    let domain = Domain::start();
+    let d = Daemon::start(domain.client.clone());
+
+    let mut wallet = load_wallet(d.home.path()).unwrap();
+    wallet.onchain_address = Some(address(1));
+    save_wallet(d.home.path(), &wallet).unwrap();
+    let before = d.snapshot();
+
+    for methods in [json!(null), json!({})] {
+        let (status, error) = d
+            .post(
+                "/v1/onboarding/challenge",
+                json!({"alias": ALIAS, "methods": methods}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    }
+    assert_eq!(d.snapshot(), before);
+    let (status, error) = d
+        .post("/v1/onboarding/challenge", json!({"alias":ALIAS}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    assert_eq!(d.snapshot(), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn methodless_invite_can_add_destinations_without_changing_operator() {
+    let domain = Domain::start();
+    let d = Daemon::start(domain.client.clone());
+    let operator = serde_json::to_value(load_wallet(d.home.path()).unwrap()).unwrap();
+    let invite = satspath_core::create_invite_record(ALIAS, 1000, None, "sender".into(), 3600);
+    let id = invite.invite_id.clone();
+    InviteStore::open(d.home.path())
+        .unwrap()
+        .insert(invite)
+        .unwrap();
+    let (status, pending) = d
+        .post(
+            "/v1/onboarding/challenge",
+            json!({"alias":ALIAS, "invite_id":id}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{pending}");
+    domain.publish(pending["body"].as_str().unwrap());
+    let (status, registered) = verify(&d, &pending["challenge_id"]).await;
+    assert_eq!(status, StatusCode::OK, "{registered}");
+    let (status, added) = d
+        .post(
+            "/v1/profile/methods",
+            json!({"alias":ALIAS,"onchain_address":address(2)}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+    assert_eq!(
+        added["signed_profile"]["profile"]["identity_pubkey"],
+        registered["signed_profile"]["profile"]["identity_pubkey"]
+    );
+    assert_eq!(
+        added["signed_profile"]["profile"]["methods"][0]["address"],
+        address(2)
+    );
+    let (status, _) = d
+        .post(
+            "/v1/profile/methods",
+            json!({"alias":"other@example.com","onchain_address":address(1)}),
+        )
+        .await;
+    assert_ne!(status, StatusCode::OK);
+    assert_eq!(
+        operator,
+        serde_json::to_value(load_wallet(d.home.path()).unwrap()).unwrap()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn chello_alias_only_claim_uses_real_daemon_with_local_https() {
+    let alias = "chello@satspath.com";
+    let scratch = tempfile::tempdir().unwrap();
+    let proof_path = scratch.path().join("proof.json");
+    let sdk_node = std::env::var_os("SATSPATH_MANAGED_CLAIM_NODE");
+    let domain = Domain::for_host(
+        "satspath.com",
+        sdk_node.as_ref().map(|_| proof_path.clone()),
+    );
+    let mut daemon = Daemon::start(domain.client.clone());
+    if let Some(node) = sdk_node {
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../sdk/alias-claim/daemon-rehearsal.mjs");
+        let daemon_url = daemon.base.clone();
+        let output = tokio::task::spawn_blocking(move || {
+            std::process::Command::new(node)
+                .arg(script)
+                .arg(daemon_url)
+                .arg(proof_path)
+                .env("SATSPATH_TEST_DAEMON_TOKEN", TOKEN)
+                .output()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        daemon.restart();
+        let registry = TransactionalTransparencyStore::open_read_only(daemon.home.path()).unwrap();
+        let persisted = registry.profile(alias).unwrap().expect("alias committed");
+        assert!(verify_signed_profile(&persisted).unwrap());
+        assert!(persisted.profile.methods.is_empty());
+        let (status, _) = daemon
+            .post("/v1/onboarding/challenge", json!({"alias":alias}))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        return;
+    }
+    let (status, pending) = daemon
+        .post("/v1/onboarding/challenge", json!({"alias":alias}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{pending}");
+    domain.publish(pending["body"].as_str().unwrap());
+    let (status, registered) = daemon
+        .post(
+            "/v1/onboarding/verify",
+            json!({"alias":alias,"challenge_id":pending["challenge_id"]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{registered}");
+    assert_eq!(registered["signed_profile"]["profile"]["alias"], alias);
+    assert_eq!(
+        registered["signed_profile"]["profile"]["methods"],
+        json!([])
+    );
+    assert_eq!(registered["moves_funds"], false);
+    domain.publish("");
+    daemon.restart();
+    let (status, _) = daemon
+        .post("/v1/onboarding/challenge", json!({"alias":alias}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

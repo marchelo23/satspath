@@ -444,7 +444,8 @@ impl TransactionalTransparencyStore {
         event: &NameEvent,
         checkpoint: &TransparencyCheckpoint,
     ) -> Result<()> {
-        self.commit_profile_event_checkpoint_inner(alias, profile, event, checkpoint, None, None)
+        Registry::validate_profile_write(alias, profile)?;
+        self.commit_profile_event_checkpoint_inner(profile, event, checkpoint, None, None, None)
     }
 
     pub fn commit_authorized_profile(
@@ -455,11 +456,11 @@ impl TransactionalTransparencyStore {
         authorization: AliasAuthorization<'_>,
     ) -> Result<()> {
         self.commit_profile_event_checkpoint_inner(
-            &profile.profile.alias,
             profile,
             event,
             checkpoint,
             Some(authorization),
+            None,
             None,
         )
     }
@@ -472,24 +473,47 @@ impl TransactionalTransparencyStore {
         attestation: &IdentifierAttestation,
     ) -> Result<()> {
         self.commit_profile_event_checkpoint_inner(
-            &profile.profile.alias,
             profile,
             event,
             checkpoint,
             None,
             Some(attestation),
+            None,
+        )
+    }
+
+    /// Atomically commits a local profile update together with a single-slot
+    /// `registration_wallet` journal entry so `wallet.json` can be recovered if
+    /// the process crashes before saving the mirror.
+    pub fn commit_local_profile_update(
+        &self,
+        profile: &SignedPaymentProfile,
+        event: &NameEvent,
+        checkpoint: &TransparencyCheckpoint,
+        attestation: Option<&IdentifierAttestation>,
+        local_wallet_json: &str,
+        local_wallet_before_json: &str,
+    ) -> Result<()> {
+        self.commit_profile_event_checkpoint_inner(
+            profile,
+            event,
+            checkpoint,
+            None,
+            attestation,
+            Some((local_wallet_json, local_wallet_before_json)),
         )
     }
 
     fn commit_profile_event_checkpoint_inner(
         &self,
-        alias: &str,
         profile: &SignedPaymentProfile,
         event: &NameEvent,
         checkpoint: &TransparencyCheckpoint,
         authorization: Option<AliasAuthorization<'_>>,
         renewed_attestation: Option<&IdentifierAttestation>,
+        local_wallet_transition: Option<(&str, &str)>,
     ) -> Result<()> {
+        let alias = profile.profile.alias.as_str();
         Registry::validate_profile_write(alias, profile)?;
         let current = self.load_log()?;
         let candidate = current.prepare_append(event.clone(), profile)?;
@@ -592,6 +616,11 @@ impl TransactionalTransparencyStore {
                     ],
                 )
                 .map_err(db_error)?;
+        }
+        if authorization.is_some() && local_wallet_transition.is_some() {
+            return Err(db_error(
+                "local wallet journal cannot be combined with alias authorization",
+            ));
         }
         if let Some(auth) = authorization {
             // Independently bind the consumed durable challenge to the exact
@@ -699,6 +728,38 @@ impl TransactionalTransparencyStore {
                     )
                     .map_err(db_error)?;
             }
+        }
+        if let Some((wallet, before)) = local_wallet_transition {
+            let wallet_val: serde_json::Value = serde_json::from_str(wallet)?;
+            let before_val: serde_json::Value = serde_json::from_str(before)?;
+            if !wallet_val.is_object() || !before_val.is_object() {
+                return Err(db_error(
+                    "local wallet journal entries must be JSON objects",
+                ));
+            }
+            if wallet_val.get("alias").and_then(serde_json::Value::as_str)
+                != Some(profile.profile.alias.as_str())
+                || wallet_val
+                    .get("identity_pubkey")
+                    .and_then(serde_json::Value::as_str)
+                    != Some(profile.profile.identity_pubkey.as_str())
+                || before_val
+                    .get("identity_pubkey")
+                    .and_then(serde_json::Value::as_str)
+                    != Some(profile.profile.identity_pubkey.as_str())
+            {
+                return Err(db_error(
+                    "local wallet journal does not match the committed profile identity",
+                ));
+            }
+            crate::validation::assert_no_private_material(wallet)?;
+            crate::validation::assert_no_private_material(before)?;
+            transaction
+                .execute(
+                    "INSERT INTO registration_wallet(id,wallet_json,profile_json,predecessor_json) VALUES (1,?1,?2,?3)",
+                    params![wallet, profile_json, before],
+                )
+                .map_err(db_error)?;
         }
         transaction.execute("INSERT INTO name_events(event_index,signed_event_hash,identifier_hash,event_json) VALUES (?1,?2,?3,?4)", params![event_index, event_hash, event.identifier_hash, event_json]).map_err(db_error)?;
         transaction.execute("INSERT INTO profiles(identifier_hash,alias,profile_json) VALUES (?1,?2,?3) ON CONFLICT(identifier_hash) DO UPDATE SET alias=excluded.alias,profile_json=excluded.profile_json", params![key, canonical_identifier(alias), profile_json]).map_err(db_error)?;
@@ -902,4 +963,178 @@ fn upsert_anchor(
         )
         .map_err(db_error)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::{generate_identity_keypair, generate_nonce, sign_profile};
+    use crate::transparency::{profile_hash, NameAction};
+    use crate::PaymentProfile;
+
+    fn make_signed_profile(
+        alias: &str,
+        identity_pubkey: &str,
+        secret: &secp256k1::SecretKey,
+        sequence: u64,
+        updated_at: i64,
+    ) -> SignedPaymentProfile {
+        sign_profile(
+            PaymentProfile {
+                sequence: Some(sequence),
+                alias: alias.to_string(),
+                identity_pubkey: identity_pubkey.to_string(),
+                methods: vec![],
+                updated_at,
+                expires_at: Some(updated_at + 30 * 86_400),
+                preferences: vec![],
+                nonce: Some(generate_nonce()),
+                rotation: None,
+                method_verifications: vec![],
+                hybrid_pubkey: None,
+                pqc_required: false,
+                revoked: false,
+                recovery_policy: None,
+                recovery: None,
+            },
+            secret,
+        )
+        .unwrap()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_event_and_checkpoint(
+        store: &TransactionalTransparencyStore,
+        operator: &secp256k1::SecretKey,
+        secret: &secp256k1::SecretKey,
+        signed: &SignedPaymentProfile,
+        action: NameAction,
+        sequence: u64,
+        previous_event_hash: Option<String>,
+        created_at: i64,
+    ) -> (NameEvent, TransparencyCheckpoint) {
+        let mut event = NameEvent {
+            version: 1,
+            identifier_hash: identifier_hash(&signed.profile.alias),
+            action,
+            identity_pubkey: signed.profile.identity_pubkey.clone(),
+            profile_hash: profile_hash(signed).unwrap(),
+            sequence,
+            previous_event_hash,
+            created_at,
+            identifier_attestation_hash: None,
+            removed_method_hashes: vec![],
+            rotation: None,
+            recovery_policy: None,
+            recovery: None,
+            owner_signature: String::new(),
+        };
+        event.sign(secret).unwrap();
+        let log = store.load_log().unwrap();
+        let candidate = log.prepare_append(event.clone(), signed).unwrap();
+        let checkpoint = candidate.prepare_checkpoint(operator).unwrap();
+        (event, checkpoint)
+    }
+
+    #[test]
+    fn commit_local_profile_update_writes_journal_atomically_and_rejects_overlap_or_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TransactionalTransparencyStore::open(dir.path()).unwrap();
+        let operator = generate_identity_keypair();
+        let owner = generate_identity_keypair();
+        let owner_pub = hex::encode(owner.public_key.serialize());
+        let other = generate_identity_keypair();
+        let other_pub = hex::encode(other.public_key.serialize());
+        let now = chrono::Utc::now().timestamp();
+
+        let first = make_signed_profile("alice@example.com", &owner_pub, &owner.secret_key, 0, now);
+        let (event0, cp0) = make_event_and_checkpoint(
+            &store,
+            &operator.secret_key,
+            &owner.secret_key,
+            &first,
+            NameAction::Register,
+            0,
+            None,
+            now,
+        );
+        let before0 = serde_json::json!({
+            "alias": "alice@example.com",
+            "identity_pubkey": owner_pub,
+        })
+        .to_string();
+        let after0 = serde_json::json!({
+            "alias": "alice@example.com",
+            "identity_pubkey": owner_pub,
+            "updated_at": now,
+        })
+        .to_string();
+
+        // Mismatched predecessor identity rolls back the entire transaction.
+        let wrong_before = serde_json::json!({
+            "alias": "alice@example.com",
+            "identity_pubkey": other_pub,
+        })
+        .to_string();
+        assert!(store
+            .commit_local_profile_update(&first, &event0, &cp0, None, &after0, &wrong_before,)
+            .is_err());
+        assert!(store.profile("alice@example.com").unwrap().is_none());
+        assert!(store.registration_wallet().unwrap().is_none());
+        assert!(store.load_log().unwrap().events().is_empty());
+
+        // Valid commit writes profile, event, checkpoint, and registration_wallet atomically.
+        store
+            .commit_local_profile_update(&first, &event0, &cp0, None, &after0, &before0)
+            .unwrap();
+        let journal = store.registration_wallet().unwrap().unwrap();
+        assert_eq!(journal.wallet_json, after0);
+        assert_eq!(journal.predecessor_json.as_deref(), Some(before0.as_str()));
+        assert_eq!(
+            serde_json::to_value(&journal.profile).unwrap(),
+            serde_json::to_value(&first).unwrap()
+        );
+
+        // Second local commit while journal row is still occupied must fail and roll back.
+        let second = make_signed_profile(
+            "alice@example.com",
+            &owner_pub,
+            &owner.secret_key,
+            1,
+            now + 1,
+        );
+        let (event1, cp1) = make_event_and_checkpoint(
+            &store,
+            &operator.secret_key,
+            &owner.secret_key,
+            &second,
+            NameAction::UpdateProfile,
+            1,
+            Some(event0.event_hash().unwrap()),
+            now + 1,
+        );
+        let after1 = serde_json::json!({
+            "alias": "alice@example.com",
+            "identity_pubkey": owner_pub,
+            "updated_at": now + 1,
+        })
+        .to_string();
+        assert!(store
+            .commit_local_profile_update(&second, &event1, &cp1, None, &after1, &after0,)
+            .is_err());
+        assert_eq!(
+            store
+                .profile("alice@example.com")
+                .unwrap()
+                .unwrap()
+                .profile
+                .sequence,
+            Some(0)
+        );
+        assert_eq!(store.load_log().unwrap().events().len(), 1);
+        assert_eq!(
+            store.registration_wallet().unwrap().unwrap().wallet_json,
+            after0
+        );
+    }
 }

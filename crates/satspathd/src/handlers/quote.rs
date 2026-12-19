@@ -1,5 +1,7 @@
 //! Quote and pay handlers.
 
+pub(crate) mod remote;
+
 use satspath_core::{
     privacy::mask_identifier,
     validation::{assert_no_private_material, validate_amount_sats},

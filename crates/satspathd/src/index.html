@@ -586,7 +586,7 @@
       <div class="card hidden" id="c-claim-box" style="margin-top:20px;">
         <h3 style="font-family: var(--font-mono); font-size:16px; margin-bottom:8px;">Claim &amp; Publish Payment Profile</h3>
         <p class="reason" style="margin-bottom:16px;">
-          Configure your public receive pointers. Your identity keys remain strictly local in your wallet/daemon.
+          Configure optional public receive destinations, or leave them blank to reserve your alias first. An initial alias-only reservation has no payable routes until receive methods are added and verified. Your identity keys remain strictly local in your wallet/daemon.
         </p>
 
         <div class="field-group">
@@ -719,41 +719,98 @@
     <!-- MY PROFILE -->
     <section id="tab-profile" class="hidden">
       <h2>My Profile Info</h2>
-      <p class="tagline">Setup public rails. Identity key remains encrypted locally.</p>
+      <p class="tagline">Configure optional public destinations, or reserve your alias first (an initial reservation has no payable routes). A new destination needs a new proof. Other rails keep their proofs.</p>
       
       <div class="field-group">
         <label>Alias (email)</label>
         <input id="p-alias" type="text" placeholder="you@domain.com" autocomplete="off" />
+        <label style="display:flex; align-items:center; gap:8px; font-weight:normal; margin-top:6px;">
+          <input id="p-claimed" type="checkbox" style="width:auto;" />
+          <span>Edit previously claimed local invite</span>
+        </label>
       </div>
       
       <div class="field-group">
-        <label>Lightning Address (LNURL/BOLT12)</label>
+        <label>Lightning Address (optional)</label>
         <input id="p-ln" type="text" placeholder="you@domain.com" autocomplete="off" />
       </div>
       
       <div class="field-group">
-        <label>On-chain address</label>
+        <label>Lightning invoice signer public key (optional)</label>
+        <input id="p-ln-key" type="text" placeholder="Compressed pubkey" autocomplete="off" />
+      </div>
+
+      <div class="field-group">
+        <label>On-chain address (optional)</label>
         <input id="p-onchain" type="text" placeholder="bc1q... or sp1q..." autocomplete="off" />
       </div>
       
       <div class="field-group">
-        <label>On-chain pubkey hint</label>
+        <label>On-chain pubkey hint (optional)</label>
         <input id="p-onchain-pubkey" type="text" placeholder="Compressed pubkey" autocomplete="off" />
       </div>
       
       <div class="field-group">
-        <label>Ark server</label>
+        <label>Ark server (optional)</label>
         <input id="p-ark-server" type="text" placeholder="https://ark.satspath.dev" autocomplete="off" />
       </div>
       
       <div class="field-group">
-        <label>Ark pubkey</label>
+        <label>Ark pubkey (optional)</label>
         <input id="p-ark-pubkey" type="text" placeholder="Ark pubkey" autocomplete="off" />
       </div>
       
+      <div class="field-group">
+        <label>Ark address (optional)</label>
+        <input id="p-ark-address" type="text" placeholder="ark1..." autocomplete="off" />
+      </div>
+
+      <div class="field-group">
+        <label>Ark ASP pubkey (optional)</label>
+        <input id="p-ark-asp" type="text" placeholder="Independent operator compressed pubkey" autocomplete="off" />
+      </div>
+
+      <div class="field-group">
+        <label>Remove existing receive rails</label>
+        <label style="display:flex; align-items:center; gap:8px; font-weight:normal; margin-top:6px;">
+          <input id="p-remove-ln" type="checkbox" style="width:auto;" />
+          <span>Remove Lightning rail</span>
+        </label>
+        <label style="display:flex; align-items:center; gap:8px; font-weight:normal; margin-top:6px;">
+          <input id="p-remove-onchain" type="checkbox" style="width:auto;" />
+          <span>Remove On-chain rail</span>
+        </label>
+        <label style="display:flex; align-items:center; gap:8px; font-weight:normal; margin-top:6px;">
+          <input id="p-remove-ark" type="checkbox" style="width:auto;" />
+          <span>Remove Ark rail</span>
+        </label>
+        <label style="display:flex; align-items:center; gap:8px; font-weight:normal; margin-top:6px;">
+          <input id="p-remove-sp" type="checkbox" style="width:auto;" />
+          <span>Remove Silent Payment rail</span>
+        </label>
+        <label style="display:flex; align-items:center; gap:8px; font-weight:normal; margin-top:6px;">
+          <input id="p-remove-bolt12" type="checkbox" style="width:auto;" />
+          <span>Remove BOLT12 rail</span>
+        </label>
+      </div>
+
       <button class="action" id="p-save">Save & Sign Profile</button>
       <button class="action ghost" id="p-broadcast">Publish to Network (P2P)</button>
       
+
+      <details id="p-proof-section" style="margin-top:12px;">
+        <summary style="cursor:pointer;">Verify &amp; Activate Method Proof</summary>
+        <div style="margin-top:8px;">
+          <label for="p-proof-json">Public MethodVerification JSON (inner verification object)</label>
+          <textarea id="p-proof-json" rows="6" placeholder='{"method_descriptor":"...","status":{"status":"Verified","proof":{}}}'></textarea>
+          <div style="display:flex; gap:8px; margin-top:8px;">
+            <button class="action ghost" id="p-proof-verify" type="button">Verify proof</button>
+            <button class="action" id="p-proof-activate" type="button" disabled>Activate verified method</button>
+          </div>
+          <div class="card hidden" id="p-proof-msg" style="border-color: var(--border); margin-top:8px;"></div>
+          <div class="err hidden" id="p-proof-err" style="margin-top:8px;"></div>
+        </div>
+      </details>
       <div class="card hidden" id="p-msg" style="border-color: var(--border);"></div>
       <div class="err hidden" id="p-err"></div>
     </section>
@@ -770,10 +827,20 @@
   import { initPaymentRequests } from '/payment-request.mjs';
   const $ = (id) => document.getElementById(id);
   const authInput = $('dashboard-admin-token');
+  let verifiedMethodProof = null;
+  let proofRequestGeneration = 0;
+  let proofInFlight = false;
+  const clearVerifiedMethodProof = () => {
+    verifiedMethodProof = null;
+    const activateBtn = $("p-proof-activate");
+    if (activateBtn) activateBtn.disabled = true;
+  };
   let paymentRequests;
   let notificationGeneration = 0; // Locking invalidates both fetch and body-reading work.
   const dashboardAuth = createDashboardClient({ origin: location.origin, onLock: () => {
     notificationGeneration++;
+    proofRequestGeneration++;
+    clearVerifiedMethodProof();
     paymentRequests?.lock();
     const notifications = $('s-notifications');
     notifications.innerHTML = '';
@@ -1112,6 +1179,11 @@
 
   // MY PROFILE
   let pendingDomainRegistration = null;
+  function clearProfileDestinationInputs() {
+    for (const id of ["p-ln", "p-ln-key", "p-onchain", "p-onchain-pubkey", "p-ark-server", "p-ark-pubkey", "p-ark-address", "p-ark-asp"]) {
+      $(id).value = "";
+    }
+  }
   $("p-save").addEventListener("click", async () => {
     const btn = $("p-save"), msg = $("p-msg"), err = $("p-err");
     hide(msg); hide(err); btn.disabled = true;
@@ -1119,22 +1191,42 @@
       const alias = $("p-alias").value.trim();
       const payload = {
         lightning_address: $("p-ln").value.trim() || undefined,
+        lightning_receiver_pubkey: $("p-ln-key").value.trim() || undefined,
         onchain_address: $("p-onchain").value.trim() || undefined,
         onchain_pubkey: $("p-onchain-pubkey").value.trim() || undefined,
         ark_server: $("p-ark-server").value.trim() || undefined,
         ark_pubkey: $("p-ark-pubkey").value.trim() || undefined,
+        ark_address: $("p-ark-address").value.trim() || undefined,
+        ark_asp_pubkey: $("p-ark-asp").value.trim() || undefined,
       };
+      if (Boolean(payload.ark_address) !== Boolean(payload.ark_asp_pubkey)) {
+        throw new Error("Ark address and Ark ASP pubkey must be provided together.");
+      }
+      const hasMethods = JSON.stringify(payload) !== "{}";
+      const claimed = $("p-claimed").checked;
+      if (claimed && !alias) throw new Error("Enter an alias.");
+      const remove_methods = [
+        $("p-remove-ln").checked ? "lightning" : null,
+        $("p-remove-onchain").checked ? "onchain" : null,
+        $("p-remove-ark").checked ? "ark" : null,
+        $("p-remove-sp").checked ? "silent_payment" : null,
+        $("p-remove-bolt12").checked ? "bolt12" : null,
+      ].filter(Boolean);
       const currentResponse = await apiFetch("/v1/profile");
       const current = await currentResponse.json();
       if (current.error) throw new Error(current.error);
-      if (!current.wallet.alias) {
-        if (!alias) throw new Error("Enter an alias and at least one receive method.");
-        const candidate = JSON.stringify({alias, methods: payload});
+      if (!claimed && !current.wallet.alias) {
+        if (!alias) throw new Error("Enter an alias.");
+        if (remove_methods.length > 0) {
+          throw new Error("Cannot remove receive rails during initial alias registration.");
+        }
+        const challengeRequest = hasMethods ? {alias, methods: payload} : {alias};
+        const candidate = JSON.stringify(challengeRequest);
         const verifying = pendingDomainRegistration && pendingDomainRegistration.candidate === candidate
           && pendingDomainRegistration.expires_at * 1000 > Date.now();
         const requestBody = verifying
           ? {alias, challenge_id: pendingDomainRegistration.challenge_id}
-          : {alias, methods: payload};
+          : challengeRequest;
         const response = await apiFetch(verifying ? "/v1/onboarding/verify" : "/v1/onboarding/challenge", {
           method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(requestBody)
         });
@@ -1149,28 +1241,202 @@
             <pre class="payload-box" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(registration.body)}</pre>`;
         } else {
           pendingDomainRegistration = null;
-          msg.textContent = "Domain-authorized profile published. Receive methods need independent ownership proofs before a payable route is available. No funds moved.";
+          clearProfileDestinationInputs();
+          proofRequestGeneration++;
+          clearVerifiedMethodProof();
+          msg.textContent = "Domain authorization recorded. Receive methods need independent ownership proofs before a payable route is available. No funds moved.";
         }
         show(msg);
         return;
       }
-      if (alias && alias.toLowerCase() !== current.wallet.alias.toLowerCase()) {
+      if (!claimed && alias && alias.toLowerCase() !== current.wallet.alias.toLowerCase()) {
         throw new Error("Use a separate daemon home for a different alias.");
       }
+      if ($("p-remove-ln").checked && (payload.lightning_address || payload.lightning_receiver_pubkey)) {
+        throw new Error("Cannot remove and edit the Lightning rail in the same update.");
+      }
+      if ($("p-remove-onchain").checked && (payload.onchain_address || payload.onchain_pubkey)) {
+        throw new Error("Cannot remove and edit the On-chain rail in the same update.");
+      }
+      if ($("p-remove-ark").checked && (payload.ark_server || payload.ark_pubkey || payload.ark_address || payload.ark_asp_pubkey)) {
+        throw new Error("Cannot remove and edit the Ark rail in the same update.");
+      }
+      if (remove_methods.length > 0) {
+        payload.remove_methods = remove_methods;
+      }
       
-      if (payload.lightning_address || payload.onchain_address || payload.onchain_pubkey || payload.ark_server || payload.alias) {
-        const r = await apiFetch("/v1/profile", {
-          method: "PUT", headers: {"content-type": "application/json"}, body: JSON.stringify(payload)
-        });
-        const d = await r.json();
-        if (d.error) throw new Error(d.error);
-        msg.textContent = "Profile signed and saved. Check Node Control for identifier and method ownership status. No funds moved.";
+      if (hasMethods || remove_methods.length > 0) {
+        const r = claimed
+          ? await apiFetch("/v1/claimed/profile/methods", {
+              method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({ ...payload, alias })
+            })
+          : await apiFetch("/v1/profile", {
+              method: "PUT", headers: {"content-type": "application/json"}, body: JSON.stringify(payload)
+            });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || d.error) throw new Error(d.error || `Profile update failed (HTTP ${r.status}).`);
+        const expectedAlias = claimed ? alias : current.wallet.alias;
+        const returnedAlias = typeof d.wallet?.alias === "string" ? d.wallet.alias.trim() : "";
+        if (!returnedAlias || returnedAlias.toLowerCase() !== expectedAlias.toLowerCase()) {
+          throw new Error("Updated profile response alias did not match the requested target.");
+        }
+        clearProfileDestinationInputs();
+        $("p-remove-ln").checked = false;
+        $("p-remove-onchain").checked = false;
+        $("p-remove-sp").checked = false;
+        $("p-remove-bolt12").checked = false;
+        $("p-remove-ark").checked = false;
+        proofRequestGeneration++;
+        clearVerifiedMethodProof();
+        msg.textContent = "Profile signed and saved. A new destination needs a new proof. Other rails keep their proofs. Check Node Control for identifier and method ownership status. No funds moved.";
       } else {
         msg.textContent = "No receive-method changes supplied.";
       }
       show(msg);
     } catch (e) { err.textContent = e.message; show(err); }
     finally { btn.disabled = false; }
+  });
+
+  const invalidateProofCheck = () => {
+    proofRequestGeneration++;
+    clearVerifiedMethodProof();
+    hide($("p-proof-msg"));
+    hide($("p-proof-err"));
+  };
+  $("p-proof-json").addEventListener("input", invalidateProofCheck);
+  $("p-claimed").addEventListener("change", invalidateProofCheck);
+  $("p-alias").addEventListener("input", invalidateProofCheck);
+
+  const currentProofTarget = () => {
+    const claimed = $("p-claimed").checked;
+    return { claimed, alias: claimed ? $("p-alias").value.trim() : undefined };
+  };
+  const matchesVerifiedProof = (raw) => {
+    if (!verifiedMethodProof || verifiedMethodProof.raw !== raw) return false;
+    const { claimed, alias } = currentProofTarget();
+    return verifiedMethodProof.claimed === claimed && verifiedMethodProof.alias === alias;
+  };
+
+  const parseMethodVerification = (raw) => {
+    if (!raw) throw new Error("Paste a public MethodVerification JSON object.");
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error("Invalid JSON.");
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("MethodVerification must be a JSON object.");
+    }
+    if ("verification" in parsed) {
+      throw new Error("Paste only the inner MethodVerification JSON object.");
+    }
+    if (typeof parsed.method_descriptor !== "string" || !parsed.method_descriptor.trim()) {
+      throw new Error("MethodVerification must include a non-empty method_descriptor.");
+    }
+    if (parsed.status?.status !== "Verified") {
+      throw new Error("MethodVerification must include a Verified status object.");
+    }
+    return parsed;
+  };
+
+  $("p-proof-verify").addEventListener("click", async () => {
+    if (proofInFlight) return;
+    const verifyBtn = $("p-proof-verify"), activateBtn = $("p-proof-activate");
+    const msg = $("p-proof-msg"), err = $("p-proof-err");
+    hide(msg); hide(err);
+    clearVerifiedMethodProof();
+    const raw = $("p-proof-json").value.trim();
+    const gen = ++proofRequestGeneration;
+    proofInFlight = true;
+    verifyBtn.disabled = true;
+    activateBtn.disabled = true;
+    try {
+      const verification = parseMethodVerification(raw);
+      const { claimed, alias } = currentProofTarget();
+      if (claimed && !alias) throw new Error("Enter an alias.");
+      const proofPath = claimed ? "/v1/claimed/profile/methods/proof" : "/v1/profile/methods/proof";
+      const r = await apiFetch(proofPath, {
+        method: "POST",
+        headers: {"content-type": "application/json"},
+        body: JSON.stringify(claimed ? { verification, verify_only: true, alias } : { verification, verify_only: true })
+      });
+      const d = await r.json().catch(() => ({}));
+      if (gen !== proofRequestGeneration || $("p-proof-json").value.trim() !== raw) return;
+      if (!r.ok) throw new Error(d.error || `Proof verification failed (HTTP ${r.status}).`);
+      if (d.verified !== true || d.activated !== false) {
+        throw new Error("Proof was not accepted as verified without activation.");
+      }
+      const descriptor = verification.method_descriptor.trim();
+      verifiedMethodProof = { raw, verification, descriptor, claimed, alias };
+      activateBtn.disabled = false;
+      msg.textContent = `Proof verified for ${descriptor} (not yet activated).`;
+      show(msg);
+    } catch (e) {
+      if (gen === proofRequestGeneration) {
+        clearVerifiedMethodProof();
+        err.textContent = e.message;
+        show(err);
+      }
+    } finally {
+      proofInFlight = false;
+      verifyBtn.disabled = false;
+      activateBtn.disabled = !matchesVerifiedProof($("p-proof-json").value.trim());
+    }
+  });
+
+  $("p-proof-activate").addEventListener("click", async () => {
+    if (proofInFlight) return;
+    const verifyBtn = $("p-proof-verify"), activateBtn = $("p-proof-activate");
+    const msg = $("p-proof-msg"), err = $("p-proof-err");
+    hide(msg); hide(err);
+    const currentRaw = $("p-proof-json").value.trim();
+    if (!matchesVerifiedProof(currentRaw)) {
+      clearVerifiedMethodProof();
+      err.textContent = "Proof JSON or target alias changed. Verify proof again before activating.";
+      show(err);
+      return;
+    }
+    const { raw, verification, descriptor, claimed, alias } = verifiedMethodProof;
+    if (!window.confirm(`Activate verified method ${descriptor}?`)) return;
+    if (!matchesVerifiedProof($("p-proof-json").value.trim())) {
+      clearVerifiedMethodProof();
+      return;
+    }
+    const gen = ++proofRequestGeneration;
+    proofInFlight = true;
+    verifyBtn.disabled = true;
+    activateBtn.disabled = true;
+    try {
+      const proofPath = claimed ? "/v1/claimed/profile/methods/proof" : "/v1/profile/methods/proof";
+      const r = await apiFetch(proofPath, {
+        method: "POST",
+        headers: {"content-type": "application/json"},
+        body: JSON.stringify(claimed ? { verification, verify_only: false, alias } : { verification, verify_only: false })
+      });
+      const d = await r.json().catch(() => ({}));
+      if (gen !== proofRequestGeneration) return;
+      if (!r.ok) throw new Error(d.error || `Method activation failed (HTTP ${r.status}).`);
+      if (!d.signed_profile) throw new Error("Activation response missing signed_profile.");
+      if (claimed) {
+        const returnedAlias = typeof d.wallet?.alias === "string" ? d.wallet.alias.trim() : "";
+        if (!returnedAlias || returnedAlias.toLowerCase() !== alias.toLowerCase()) {
+          throw new Error("Activated profile response alias did not match the requested target.");
+        }
+      }
+      clearVerifiedMethodProof();
+      msg.textContent = `Method ${descriptor} activated and profile signed.`;
+      show(msg);
+    } catch (e) {
+      if (gen === proofRequestGeneration) {
+        err.textContent = e.message;
+        show(err);
+      }
+    } finally {
+      proofInFlight = false;
+      verifyBtn.disabled = false;
+      activateBtn.disabled = !(verifiedMethodProof && $("p-proof-json").value.trim() === verifiedMethodProof.raw);
+    }
   });
 
   $("p-broadcast").addEventListener("click", async () => {
@@ -1309,16 +1575,17 @@
 
       if (!invite_id) throw new Error("Invite ID is required.");
       if (!alias) throw new Error("Please enter your identifier / alias.");
-      if (!ln && !onchain && !ark) throw new Error("Please provide at least one receive method (Lightning, Onchain, or Ark).");
 
       if (ark) throw new Error("Use the onboarding API with both Ark server and public key; this form supports Lightning and on-chain methods.");
       const methods = {lightning_address: ln || undefined, onchain_address: onchain || undefined};
-      const candidate = JSON.stringify({invite_id, alias, methods});
+      const hasMethods = JSON.stringify(methods) !== "{}";
+      const challengeRequest = hasMethods ? {invite_id, alias, methods} : {invite_id, alias};
+      const candidate = JSON.stringify(challengeRequest);
       const verifying = pendingDomainClaim && pendingDomainClaim.candidate === candidate
         && pendingDomainClaim.expires_at * 1000 > Date.now();
       const body = verifying
         ? {alias, challenge_id: pendingDomainClaim.challenge_id}
-        : {invite_id, alias, methods};
+        : challengeRequest;
       const r = await apiFetch(verifying ? "/v1/onboarding/verify" : "/v1/onboarding/challenge", {
         method: "POST",
         headers: {"content-type": "application/json"},
@@ -1346,7 +1613,7 @@
           <div style="font-size:36px; margin-bottom:12px;">&#10004;</div>
           <h3 style="font-family:var(--font-mono); color:#34d399; margin-bottom:8px;">Invite Successfully Claimed!</h3>
           <p class="reason" style="margin-bottom:16px;">
-            Your payment profile for <strong>${esc(alias)}</strong> is now published in the transparency log.
+            The alias <strong>${esc(alias)}</strong> is registered in the local transparency log.
           </p>
           <div class="payload-box" style="font-size:12px; margin-bottom:16px;">
             Public Key: ${esc(d.signed_profile.profile.identity_pubkey)}

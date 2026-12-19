@@ -49,6 +49,120 @@ separately through [`Bip353Resolver`](bip353_dns_resolution.md#browser-wasm).
 | Payable quote | On-chain BIP-21 preview | Policy-gated multi-rail handoffs |
 | Approval and transparency | Host consumes and verifies separately | Native PaymentIntent and transparency validation |
 
+### Read-only wallet adapter
+
+Build the complete package with `node crates/satspath-wasm/scripts/build-package.mjs pkg/release`.
+Install the local tarball built with `npm pack ./pkg/release`. The standalone
+`wasm-pack` command above only generates the base module.
+
+```typescript
+import * as sdk from "@satspath/wasm/signed-profile";
+import { createWalletAdapter, arkadeReaders, blinkReader } from "@satspath/wasm/wallet";
+import type { ArkadeWalletLike } from "@satspath/wasm/wallet";
+
+await sdk.default();
+const adapter = createWalletAdapter(sdk);
+
+export function inspectReceiveMethods(
+  wallet: ArkadeWalletLike,
+  readArkdInfo: () => Promise<unknown>,
+  blinkAddress: string,
+  readMetadata: (url: string) => Promise<unknown>,
+  invoice?: string,
+) {
+  return adapter.inspect({
+    network: "mainnet",
+    amountSats: 1000,
+    ...arkadeReaders(wallet, readArkdInfo),
+    lightning: blinkReader(blinkAddress, readMetadata, invoice ? { invoice } : {}),
+  });
+}
+```
+
+Pass an initialized wallet that exposes `getBoardingAddress()` and `getAddress()`.
+For a different wallet, supply one or more readers directly, for example
+`onchain: () => receiveAddress`. Inspecting a single rail works too.
+Return parsed JSON from the configured operator's `/v1/info` and the exact
+Blink metadata URL passed to the reader. The host controls transport, permissions,
+response limits and retries. Use HTTPS, omit credentials and refuse redirects.
+Cached responses work offline. Never pass a signer or seed to a reader.
+
+Inspection checks address encoding, network, Ark operator agreement and amount
+bounds. An optional existing BOLT11 invoice must match the metadata hash,
+amount and network, verify its signature and have at least 60 seconds left.
+The adapter never calls the invoice callback during inspection. To compare
+independent keys, pass an x-only `operatorPin` as the third Arkade argument
+or a compressed `receiverPin` alongside the invoice. No key is learned from
+the result. `canPay` and `ownershipVerified` always remain false.
+
+Use `adapter.prepare` separately for a verified handoff. On-chain accepts
+DNSSEC or a signed profile with an independent identity pin. Lightning needs
+an ownership proof, independent identity and receiver pins and explicit
+`requestInvoice: true`. This operation can request an invoice. The Ark
+handoff is limited to test networks. In all cases the wallet owns the
+confirmation UI, revalidation, signing and broadcast.
+
+`sdk/wallet-adapter` (`@satspath/wasm/wallet`) also exports two pure, read-only
+preview helpers (no network I/O, never payable):
+
+- `chooseLowestFeePreview(input)`: selects the lowest known `feeMsat` across
+  compatible, unexpired, ownership-current rails (`onchain`, `lightning`, `ark`)
+  matching `network`, `recipient`, and `amountSats`. Enforces provider-specific
+  `minAmountMsat`/`maxAmountMsat` limits only when supplied, optional
+  `maxFeeMsat`, and optional `requestedRail` (no fallback). Never treats missing
+  or `null` fees as free; returns `status: "preview"` or `"no_route"`, always
+  with `canPay: false` and no payment URI.
+- `inspectArkadeLnurlMetadata(input)`: validates an exact
+  `https://arkade.money/lnurl/<32 lowercase hex>` URL, `tag: "payRequest"`,
+  exact same-origin callback `${url}/callback`, and provider-specific
+  `minSendable`/`maxSendable` bounds against `amountSats`. Rejects invoice
+  fields, never requests an invoice, and always returns `canPay: false`,
+  `ownershipVerified: false`, and `checks.invoiceChecked: false`.
+
+```typescript
+import {
+  chooseLowestFeePreview,
+  inspectArkadeLnurlMetadata,
+} from "@satspath/wasm/wallet";
+
+const feePreview = chooseLowestFeePreview({
+  amountSats: 1000,
+  recipient: "bob@recipient.example",
+  network: "mainnet",
+  nowSec: 1_750_000_000,
+  quotes: [/* host-supplied rail quotes */],
+});
+
+// Sample LNURL-pay request. Replace with your wallet response.
+const arkadePayRequest = {
+  tag: "payRequest",
+  minSendable: 335000,
+  maxSendable: 100000000,
+  callback: "https://arkade.money/lnurl/0123456789abcdef0123456789abcdef/callback",
+};
+const lnurlCheck = inspectArkadeLnurlMetadata({
+  url: "https://arkade.money/lnurl/0123456789abcdef0123456789abcdef",
+  metadata: arkadePayRequest,  // Parsed payRequest JSON from the wallet.
+  amountSats: 1000,
+});
+```
+
+On the daemon side, `POST /v1/profile/methods` accepts `arkade_lnurl` as either
+the exact HTTPS URL `https://arkade.money/lnurl/<32 lowercase hex>` or a
+checksum-valid Bech32 `lnurl1…` / `LNURL1…` encoding of that URL (inspection
+only; no ownership assertion or invoice request). Two-leaf Arkade default
+contract ownership proofs (`ArkadeContractSignature`, see
+[arkade_challenge.md](arkade_challenge.md)) still require wallet signer
+integration — Arkade Connect is not a signature. For authenticated, read-only
+mainnet pinned Ark discovery against an allowlisted remote domain, see
+[`POST /v1/quote/remote`](mainnet_preflight.md#authenticated-remote-ark-preview-v1quoteremote)
+(`POST /v1/quote` is unchanged).
+
+Native Rust wallets can call `satspath_sdk::inspect_wallet_receivers(json, now)`
+with Unix seconds and the same JSON fields, replacing each reader with its
+returned value. See the [receiver fixtures](../crates/satspath-core/tests/wallet_inspection.rs)
+and the [packaged adapter test](../crates/satspath-wasm/tests/wallet-adapter.mjs).
+
 ### Verify the npm release after publication
 
 Once npm serves the package, dispatch **Verify published npm WASM SDK** with
@@ -329,9 +443,15 @@ and profile.
 
 The signed-profile browser build also exposes
 `ChainResolver.prepare_lightning_handoff_async(request, identityPin, receiverPin)`.
-The profile, ownership and LNURL endpoints require CORS. The invoice callback
-uses the same HTTPS origin as the Lightning Address metadata. Rust and WASM
-apply the same proof and signed BOLT11 checks.
+The profile, ownership and LNURL endpoints require CORS. In WASM, the invoice
+callback uses the same HTTPS origin as the Lightning Address metadata, except on
+mainnet for `<user>@blink.sv` where the WASM metadata validator requires the
+exact callback `https://lnurl.blink.sv/lnurlp/blink.sv/<user>/invoice`, a
+matching `text/identifier` metadata entry, and a 1-64 character ASCII
+alphanumeric, `_`, or `-` username before requesting an invoice (rejecting
+metadata that omits a matching `text/identifier`). Native Rust does not run that
+Blink metadata validator. It requests the invoice and then applies the same
+proof and signed BOLT11 checks as WASM.
 
 ```typescript
 import init, {
@@ -403,3 +523,22 @@ run, then use `bin/verify-sdk-pair CARGO_DIR WASM_DIR EXPECTED_CHECKOUT_SHA`.
 The verifier checks both version and source SHA records, Cargo's embedded VCS
 metadata, the npm manifest and archive digests. The workflow artifacts record
 CI provenance for an unpublished rehearsal.
+
+### Estimate a direct Ark transfer
+
+Pass the fresh, authenticated response from the local daemon's
+`POST /v1/quote/remote` directly to the wallet adapter. Never accept a preview
+from a payment link or another untrusted source.
+
+```js
+import * as arkade from "@arkade-os/sdk";
+import { previewArkadeFee } from "@satspath/wasm/wallet";
+
+const estimate = await previewArkadeFee(arkade, remotePreview, 5);
+```
+
+Arkade SDK 0.5.24 quotes a static zero fee on its direct Ark rail. This
+estimate requires no wallet, checks no balance and selects no VTXOs.
+Keep it separate from verified wallet quotes and route selection. Even when
+`withinCap` is true, `canPay` stays false. Both ownership proofs and a
+wallet-confirmed final cost are still required for the pilot.

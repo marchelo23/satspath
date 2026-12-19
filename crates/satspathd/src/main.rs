@@ -899,6 +899,7 @@ mod tests {
         let response = attach_method_proof(
             &state,
             MethodProofRequest {
+                verify_only: false,
                 alias: Some("alice@example.com".into()),
                 verification: proof.clone(),
             },
@@ -922,6 +923,7 @@ mod tests {
             attach_method_proof(
                 &state,
                 MethodProofRequest {
+                    verify_only: false,
                     alias: Some("other@example.com".into()),
                     verification: proof.clone(),
                 }
@@ -937,6 +939,7 @@ mod tests {
         assert!(attach_method_proof(
             &state,
             MethodProofRequest {
+                verify_only: false,
                 alias: None,
                 verification: proof
             }
@@ -955,6 +958,7 @@ mod tests {
         attach_method_proof(
             &state,
             MethodProofRequest {
+                verify_only: false,
                 alias: None,
                 verification: renewal.clone(),
             },
@@ -1011,6 +1015,7 @@ mod tests {
         attach_method_proof(
             &state,
             MethodProofRequest {
+                verify_only: false,
                 alias: None,
                 verification: renewed,
             },
@@ -1108,6 +1113,7 @@ mod tests {
                 attach_method_proof(
                     &state,
                     MethodProofRequest {
+                        verify_only: false,
                         alias: None,
                         verification: invalid
                     }
@@ -1131,6 +1137,7 @@ mod tests {
         attach_method_proof(
             &state,
             MethodProofRequest {
+                verify_only: false,
                 alias: None,
                 verification: proof,
             },
@@ -1195,6 +1202,7 @@ mod tests {
             alias: Some("alice@example.com".into()),
             lightning_address: None,
             lightning_receiver_pubkey: None,
+            arkade_lnurl: None,
             onchain_address: None,
             onchain_pubkey: None,
             silent_payment_address: None,

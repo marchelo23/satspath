@@ -26,6 +26,7 @@ pub mod sdk_lightning;
 pub mod split;
 pub mod transparency;
 pub mod validation;
+pub mod wallet_inspection;
 
 #[cfg(feature = "std")]
 pub mod outbound;

@@ -213,6 +213,7 @@ pub(crate) struct ProfileUpdateRequest {
     pub(crate) alias: Option<String>,
     pub(crate) lightning_address: Option<String>,
     pub(crate) lightning_receiver_pubkey: Option<String>,
+    pub(crate) arkade_lnurl: Option<String>,
     pub(crate) onchain_address: Option<String>,
     pub(crate) onchain_pubkey: Option<String>,
     pub(crate) silent_payment_address: Option<String>,
@@ -237,6 +238,8 @@ pub(crate) struct MethodProofRequest {
     /// Optional local claimed profile; never changes the operator wallet.
     pub(crate) alias: Option<String>,
     pub(crate) verification: satspath_core::ownership::MethodVerification,
+    #[serde(default)]
+    pub(crate) verify_only: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -364,6 +367,15 @@ pub(crate) fn build_methods(wallet: &WalletState, network: &str) -> Vec<PaymentM
             receiver_pubkey: wallet.lightning_receiver_pubkey.clone(),
         });
     }
+    if let Some(url) = &wallet.arkade_lnurl {
+        methods.push(PaymentMethod::Lightning {
+            label: "Arkade LNURL".into(),
+            lightning_address: None,
+            lnurl: Some(url.clone()),
+            bolt12: None,
+            receiver_pubkey: None,
+        });
+    }
     if let Some(offer) = &wallet.bolt12_offer {
         methods.push(PaymentMethod::Lightning {
             label: "BOLT12 Offer".into(),
@@ -400,6 +412,12 @@ pub(crate) fn build_methods(wallet: &WalletState, network: &str) -> Vec<PaymentM
 
 pub(crate) fn receive_rail_name(method: &PaymentMethod) -> &'static str {
     match method {
+        PaymentMethod::Lightning {
+            lightning_address: None,
+            lnurl: Some(_),
+            bolt12: None,
+            ..
+        } => "arkade_lnurl",
         PaymentMethod::Lightning {
             lightning_address: None,
             lnurl: None,

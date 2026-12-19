@@ -19,6 +19,26 @@ and Lightning Address handoffs. Its static-WASM counterpart is
 `@satspath/wasm/signed-profile/bundler`. All exports include TypeScript declarations.
 Post-quantum cryptography is available in a separate opt-in source build.
 
+## Wallet adapter
+
+Use the complete package for the typed adapter. Supply your own read-only
+functions for one or more mainnet receive methods. These may use cached data.
+
+```ts
+import * as sdk from "@satspath/wasm/signed-profile";
+import { createWalletAdapter } from "@satspath/wasm/wallet";
+
+await sdk.default();
+const adapter = createWalletAdapter(sdk);
+export const checkAddress = (address: string) =>
+  adapter.inspect({ network: "mainnet", amountSats: 1000, onchain: () => address });
+```
+
+The same entry point exports `arkadeReaders` and `blinkReader`. See the
+wallet example in the source checkout at `docs/SDK_QUICKSTART.md`
+for the full example. Inspection cannot authorize a payment or prove ownership.
+The separate `prepare` method can resolve a handoff but cannot sign or send funds.
+
 ## Build and release
 
 1. Use Node.js 24, Rust 1.100.1 with `wasm32-unknown-unknown`, wasm-pack 0.15.1, and Binaryen 130.

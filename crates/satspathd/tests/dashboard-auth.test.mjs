@@ -14,6 +14,7 @@ const ownerMutations = [
   ['POST', '/v1/onboarding/challenge'], ['POST', '/v1/onboarding/verify'],
   ['POST', '/v1/profile/methods/proof'],
   ['PUT', '/v1/profile'], ['POST', '/v1/profile/methods'],
+  ['POST', '/v1/claimed/profile/methods'], ['POST', '/v1/claimed/profile/methods/proof'],
   ['POST', '/v1/profile/rotate-key'], ['POST', '/v1/broadcast'],
   ['POST', '/v1/p2p/resolve'], ['POST', '/v1/invites/notifications/id/read'],
 ];
@@ -49,12 +50,15 @@ test('expired registration and claim challenges request a fresh authorization', 
     const handler = html.match(new RegExp(`\\$\\("${button}"\\)\\.addEventListener\\("click", async \\(\\) => \\{([\\s\\S]*?)\\n  \\}\\);`));
     assert.ok(handler, `${button} handler exists`);
     const source = handler[1];
-    const candidateDeclaration = source.match(/const candidate = JSON\.stringify\((\{[^;]+\})\);/);
-    assert.ok(candidateDeclaration, `${button} constructs its candidate from an object`);
+    const candidateDeclaration = source.match(/const challengeRequest = ([^;]+);/);
+    assert.ok(candidateDeclaration);
+    assert.ok(source.includes('const candidate = JSON.stringify(challengeRequest)'));
+    const setup = 'const hasMethods = ' + source.match(/const hasMethods = ([^;]+);/)[1] +
+      '; const challengeRequest = ' + candidateDeclaration[1] + '; ';
     const methods = { onchain_address: 'independent-destination' };
     const payload = { lightning_address: 'registration@example.com' };
     const expectedMethods = button === 'p-save' ? payload : methods;
-    const candidateObject = new Function('alias', 'payload', 'methods', 'invite_id', `return (${candidateDeclaration[1]});`);
+    const candidateObject = new Function('alias', 'payload', 'methods', 'invite_id', `${setup} return challengeRequest;`);
     assert.deepEqual(candidateObject('alice@example.com', payload, methods, 'invite-1').methods, expectedMethods,
       `${button} binds the receive methods into the candidate`);
     const declaration = source.match(new RegExp(`const verifying = ${name}([\\s\\S]*?);`));
@@ -79,7 +83,10 @@ test('expired registration and claim challenges request a fresh authorization', 
     assert.match(request[2], new RegExp(`body: JSON\\.stringify\\(${bodyVariable}\\)`));
     const bodyDeclaration = source.match(new RegExp(`const ${bodyVariable} = (verifying[\\s\\S]*?);`));
     assert.ok(bodyDeclaration, `${button} constructs the selected request body`);
-    const body = new Function('verifying', 'alias', name, 'payload', 'methods', 'invite_id', `return (${bodyDeclaration[1]});`);
+    const body = new Function('verifying', 'alias', name, 'payload', 'methods', 'invite_id', `${setup} return (${bodyDeclaration[1]});`);
+    const empty = { lightning_address: undefined, onchain_address: undefined };
+    assert.deepEqual(body(false, 'alice@example.com', null, empty, empty, 'invite-1'),
+      { ...(button === 'c-claim-go' ? { invite_id: 'invite-1' } : {}), alias: 'alice@example.com' });
     const pending = { challenge_id: `${button}-server-challenge` };
     assert.deepEqual(body(true, 'alice@example.com', pending, payload, methods, 'invite-1'),
       { alias: 'alice@example.com', challenge_id: pending.challenge_id }, `${button} verifies the stored challenge`);
@@ -188,6 +195,8 @@ async function notificationHarness(apiFetch) {
   const show = el => { el.classList.remove('hidden'); el.classList.add('show'); };
   const create = new Function('$', 'authInput', 'apiFetch', 'hide', 'show', 'esc', 'fillSend', 'dismissNotification', `
     let notificationGeneration = 0;
+    let proofRequestGeneration = 0;
+    const clearVerifiedMethodProof = () => {};
     const paymentRequests = { lock() {} };
     const lock = () => { ${onLock[1]} };
     const loadNotifications = async () => { ${loader[1]} };
@@ -246,4 +255,171 @@ test('dashboard uses only the centralized helper and no persistent token storage
   assert.match(html, /type="password"/);
   assert.match(html, /authInput\.value = ''; \/\/ Clear/);
   assert.doesNotMatch(html + module, new RegExp(adminToken));
+});
+
+test('method check does not activate and edits invalidate the checked proof', async () => {
+  const html = await readFile(new URL('../src/index.html', import.meta.url), 'utf8');
+  const controls = new Map();
+  const $ = id => {
+    if (!controls.has(id)) controls.set(id, {
+      value: '', disabled: true, addEventListener(type, handler) { this[type] = handler; },
+    });
+    return controls.get(id);
+  };
+  const requests = [];
+  const apiFetch = async (path, options) => {
+    assert.equal(path, '/v1/profile/methods/proof');
+    const body = JSON.parse(options.body);
+    requests.push(body);
+    return { ok: true, json: async () => body.verify_only
+      ? { verified: true, activated: false } : { signed_profile: {} } };
+  };
+  const state = html.slice(html.indexOf('  let verifiedMethodProof'), html.indexOf('  let paymentRequests;'));
+  const handlers = html.slice(html.indexOf('  const invalidateProofCheck ='), html.indexOf('  $("p-broadcast").addEventListener'));
+  const mount = new Function('$', 'apiFetch', 'hide', 'show', 'window', state + handlers);
+  mount($, apiFetch, () => {}, () => {}, { confirm: () => true });
+  const field = $('p-proof-json'), activate = $('p-proof-activate');
+  field.value = JSON.stringify({ method_descriptor: 'onchain:example', status: {status: 'Verified'} });
+  await $('p-proof-verify').click();
+  assert.equal(activate.disabled, false);
+  assert.deepEqual(requests.map(r => r.verify_only), [true]);
+  field.input();
+  assert.equal(activate.disabled, true);
+  await activate.click();
+  assert.equal(requests.length, 1);
+  await $('p-proof-verify').click();
+  await activate.click();
+  assert.deepEqual(requests.map(r => r.verify_only), [true, true, false]);
+  assert.equal(activate.disabled, true);
+});
+
+test('claimed edits use distinct route with no fallback and verify status and alias', async () => {
+  const html = await readFile(new URL('../src/index.html', import.meta.url), 'utf8');
+  const controls = new Map();
+  const $ = id => {
+    if (!controls.has(id)) controls.set(id, {
+      value: '', checked: false, disabled: false, textContent: '', innerHTML: '',
+      addEventListener(type, handler) { this[type] = handler; },
+    });
+    return controls.get(id);
+  };
+  const calls = [];
+  let nextWriteResponse;
+  const apiFetch = async (path, options = {}) => {
+    calls.push({ path, method: options.method ?? 'GET', body: options.body ? JSON.parse(options.body) : undefined });
+    if (path === '/v1/profile' && !options.method) {
+      return { ok: true, status: 200, json: async () => ({ wallet: { alias: 'operator@example.com' } }) };
+    }
+    return nextWriteResponse;
+  };
+  const state = html.slice(html.indexOf('  let verifiedMethodProof'), html.indexOf('  let paymentRequests;'));
+  const saveBlock = html.slice(html.indexOf('  let pendingDomainRegistration = null;'), html.indexOf('  const invalidateProofCheck ='));
+  const mount = new Function('$', 'apiFetch', 'hide', 'show', 'esc', state + saveBlock);
+  mount($, apiFetch, () => {}, () => {}, String);
+
+  $('p-claimed').checked = true;
+  $('p-alias').value = 'Alice@Example.com';
+  $('p-ln').value = 'alice@ln.example';
+
+  // Old daemon 404 must fail without falling back to /v1/profile/methods or /v1/profile.
+  nextWriteResponse = { ok: false, status: 404, json: async () => ({ error: 'endpoint not found' }) };
+  await $('p-save').click();
+  assert.deepEqual(calls.map(c => `${c.method} ${c.path}`), ['GET /v1/profile', 'POST /v1/claimed/profile/methods']);
+  assert.match($('p-err').textContent, /endpoint not found/);
+  assert.equal($('p-ln').value, 'alice@ln.example');
+
+  // Non-ok status without JSON error field must still fail.
+  calls.length = 0;
+  nextWriteResponse = { ok: false, status: 500, json: async () => ({}) };
+  await $('p-save').click();
+  assert.deepEqual(calls.map(c => `${c.method} ${c.path}`), ['GET /v1/profile', 'POST /v1/claimed/profile/methods']);
+  assert.match($('p-err').textContent, /500/);
+  assert.equal($('p-ln').value, 'alice@ln.example');
+
+  // Mismatched wallet alias in response must fail and preserve inputs.
+  calls.length = 0;
+  nextWriteResponse = { ok: true, status: 200, json: async () => ({ wallet: { alias: 'operator@example.com' } }) };
+  await $('p-save').click();
+  assert.match($('p-err').textContent, /alias/i);
+  assert.equal($('p-ln').value, 'alice@ln.example');
+
+  // Matching canonical wallet alias succeeds and clears destination inputs.
+  calls.length = 0;
+  nextWriteResponse = { ok: true, status: 200, json: async () => ({ wallet: { alias: 'alice@example.com' } }) };
+  await $('p-save').click();
+  assert.deepEqual(calls.map(c => `${c.method} ${c.path}`), ['GET /v1/profile', 'POST /v1/claimed/profile/methods']);
+  assert.equal(calls[1].body.alias, 'Alice@Example.com');
+  assert.equal(calls[1].body.lightning_address, 'alice@ln.example');
+  assert.equal($('p-ln').value, '');
+
+  // Operator edit also checks returned wallet alias.
+  calls.length = 0;
+  $('p-claimed').checked = false;
+  $('p-alias').value = '';
+  $('p-ln').value = 'op@ln.example';
+  nextWriteResponse = { ok: true, status: 200, json: async () => ({ wallet: { alias: 'wrong@example.com' } }) };
+  await $('p-save').click();
+  assert.deepEqual(calls.map(c => `${c.method} ${c.path}`), ['GET /v1/profile', 'PUT /v1/profile']);
+  assert.match($('p-err').textContent, /alias/i);
+  assert.equal($('p-ln').value, 'op@ln.example');
+});
+
+test('claimed proof verify and activate use distinct route with no fallback', async () => {
+  const html = await readFile(new URL('../src/index.html', import.meta.url), 'utf8');
+  const controls = new Map();
+  const $ = id => {
+    if (!controls.has(id)) controls.set(id, {
+      value: '', checked: false, disabled: true, textContent: '',
+      addEventListener(type, handler) { this[type] = handler; },
+    });
+    return controls.get(id);
+  };
+  const calls = [];
+  let nextResponse;
+  const apiFetch = async (path, options) => {
+    const body = JSON.parse(options.body);
+    calls.push({ path, method: options.method, body });
+    return nextResponse;
+  };
+  const state = html.slice(html.indexOf('  let verifiedMethodProof'), html.indexOf('  let paymentRequests;'));
+  const handlers = html.slice(html.indexOf('  const invalidateProofCheck ='), html.indexOf('  $("p-broadcast").addEventListener'));
+  const mount = new Function('$', 'apiFetch', 'hide', 'show', 'window', state + handlers);
+  mount($, apiFetch, () => {}, () => {}, { confirm: () => true });
+
+  $('p-claimed').checked = true;
+  $('p-alias').value = 'alice@example.com';
+  $('p-proof-json').value = JSON.stringify({ method_descriptor: 'onchain:example', status: { status: 'Verified' } });
+
+  // Old daemon 404 must fail without falling back to /v1/profile/methods/proof.
+  nextResponse = { ok: false, status: 404, json: async () => ({ error: 'endpoint not found' }) };
+  await $('p-proof-verify').click();
+  assert.deepEqual(calls.map(c => c.path), ['/v1/claimed/profile/methods/proof']);
+  assert.equal($('p-proof-activate').disabled, true);
+  assert.match($('p-proof-err').textContent, /endpoint not found/);
+
+  // Verify succeeds on /v1/claimed/profile/methods/proof.
+  calls.length = 0;
+  nextResponse = { ok: true, status: 200, json: async () => ({ verified: true, activated: false }) };
+  await $('p-proof-verify').click();
+  assert.deepEqual(calls.map(c => c.path), ['/v1/claimed/profile/methods/proof']);
+  assert.equal(calls[0].body.alias, 'alice@example.com');
+  assert.equal(calls[0].body.verify_only, true);
+  assert.equal($('p-proof-activate').disabled, false);
+
+  // Activate rejects mismatched wallet alias.
+  calls.length = 0;
+  nextResponse = { ok: true, status: 200, json: async () => ({ signed_profile: {}, wallet: { alias: 'operator@example.com' } }) };
+  await $('p-proof-activate').click();
+  assert.deepEqual(calls.map(c => c.path), ['/v1/claimed/profile/methods/proof']);
+  assert.equal(calls[0].body.alias, 'alice@example.com');
+  assert.equal(calls[0].body.verify_only, false);
+  assert.match($('p-proof-err').textContent, /alias/i);
+
+  // Activate succeeds when returned wallet alias matches.
+  calls.length = 0;
+  nextResponse = { ok: true, status: 200, json: async () => ({ signed_profile: {}, wallet: { alias: 'alice@example.com' } }) };
+  await $('p-proof-activate').click();
+  assert.deepEqual(calls.map(c => c.path), ['/v1/claimed/profile/methods/proof']);
+  assert.match($('p-proof-msg').textContent, /activated/);
+  assert.equal($('p-proof-activate').disabled, true);
 });

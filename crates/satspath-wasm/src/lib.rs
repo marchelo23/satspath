@@ -19,6 +19,7 @@ use wasm_bindgen::prelude::*;
 #[global_allocator]
 static ALLOC: wee_alloc::WeeAlloc = wee_alloc::WeeAlloc::INIT;
 
+pub mod arkade_ownership;
 #[cfg(feature = "bip353")]
 pub mod bip353;
 #[cfg(feature = "bolt12")]
@@ -35,6 +36,7 @@ mod ssrf;
 mod topic;
 pub mod types;
 
+pub use arkade_ownership::{attach_arkade_ownership_proof, prepare_arkade_ownership_challenge};
 #[cfg(feature = "bip353")]
 pub use bip353::Bip353Resolver;
 #[cfg(feature = "bolt12")]
@@ -60,4 +62,15 @@ pub use types::{
 pub fn initialize() {
     #[cfg(feature = "console_error_panic_hook")]
     console_error_panic_hook::set_once();
+}
+
+#[cfg(feature = "signed-profile-handoff")]
+#[wasm_bindgen]
+pub fn inspect_wallet_receivers(input: &str) -> Result<String, JsValue> {
+    let now = u64::try_from(handoff::current_time())
+        .ok()
+        .filter(|&ts| ts > 0)
+        .ok_or_else(|| JsValue::from_str("clock unavailable"))?;
+    satspath_core::wallet_inspection::inspect_wallet_receivers(input, now)
+        .map_err(JsValue::from_str)
 }

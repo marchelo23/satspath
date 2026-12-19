@@ -669,7 +669,7 @@ paths:
       tags:
       - Profile
       summary: Update receive methods
-      description: Like `PUT /v1/profile` but requires an alias already set and at least one field.
+      description: Update one or more destinations. An optional alias selects an authorized local claim. Removing the final destination retains the registered identity.
       operationId: updateProfileMethods
       requestBody:
         required: true
@@ -745,7 +745,7 @@ paths:
         receiver-bound challenge body. verified_at must be within the last 600
         seconds and not in the future; expires_at is required, must be after now,
         and at most 30 days after verified_at. Renewal must advance verified_at.
-        Commits a new signed profile, NameEvent and checkpoint atomically.
+        Set verify_only to true to check without attaching. Otherwise commits a new signed profile, NameEvent and checkpoint atomically.
         Does not prove alias control or accept spending keys. Unchanged methods
         retain proofs; replacement/removal and identity rotation invalidate them.
       operationId: attachMethodProof
@@ -764,15 +764,26 @@ paths:
                 alias:
                   type: string
                   description: Optional locally claimed receiver alias. The operator wallet is not modified.
+                verify_only:
+                  type: boolean
+                  default: false
+                  description: Check this proof without activating it. Lightning still contacts the proof server.
                 verification:
                   $ref: '#/components/schemas/MethodVerification'
       responses:
         '200':
-          description: Updated profile with the attached proof.
+          description: Signed profile on activation or verification receipt on a check.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProfileResponse'
+                oneOf:
+                - $ref: '#/components/schemas/ProfileResponse'
+                - type: object
+                  required: [verified, activated]
+                  additionalProperties: false
+                  properties:
+                    verified: {type: boolean, enum: [true]}
+                    activated: {type: boolean, enum: [false]}
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -4482,7 +4493,7 @@ components:
     DomainRegistrationRequest:
       type: object
       additionalProperties: false
-      required: [alias, methods]
+      required: [alias]
       properties:
         alias:
           type: string
@@ -4497,7 +4508,7 @@ components:
             - required: [onchain_address]
             - required: [silent_payment_address]
             - required: [ark_server, ark_pubkey]
-          description: Public receive methods on the daemon network; nested alias is forbidden. At least one method is required.
+          description: Omit this field to register only the alias. When supplied, include at least one receive method. Nested aliases, null and empty objects are invalid.
         invite_id:
           type: string
           nullable: true
