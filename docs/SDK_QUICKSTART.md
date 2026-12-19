@@ -133,6 +133,13 @@ const feePreview = chooseLowestFeePreview({
   quotes: [/* host-supplied rail quotes */],
 });
 
+// Sample LNURL-pay request. Replace with your wallet response.
+const arkadePayRequest = {
+  tag: "payRequest",
+  minSendable: 335000,
+  maxSendable: 100000000,
+  callback: "https://arkade.money/lnurl/0123456789abcdef0123456789abcdef/callback",
+};
 const lnurlCheck = inspectArkadeLnurlMetadata({
   url: "https://arkade.money/lnurl/0123456789abcdef0123456789abcdef",
   metadata: arkadePayRequest,  // Parsed payRequest JSON from the wallet.
