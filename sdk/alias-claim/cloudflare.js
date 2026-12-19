@@ -1,4 +1,6 @@
 /** Mount before the PWA fallback. Only the claim endpoint and challenge path are handled. */
+export { createCloudflareTxtPublisher } from "./cloudflare-dns.js";
+
 export function cloudflareClaimRoutes({ publishers, claim }) {
   const json = (value, status) => Response.json(value, {
     status, headers: { "cache-control": "no-store" },
@@ -36,7 +38,7 @@ export function cloudflareClaimRoutes({ publishers, claim }) {
       const { name, domain } = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, size)));
       if (domain !== url.hostname) return json({ error: "Alias domain does not match request host" }, 400);
       const result = await claim({ name, domain, session: request });
-      return json({ status: result.status, alias: result.signed_profile?.profile?.alias }, 200);
+      return json({ status: result.status, alias: result.signed_profile?.profile?.alias, dns: result.dns }, 200);
     } catch {
       return json({ error: "Could not claim alias" }, 400);
     }

@@ -1,3 +1,6 @@
+import { publishClaimDns } from "./dns.js";
+export { publishClaimDns } from "./dns.js";
+
 const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const AUTH_PATH_RE = /^\/\.well-known\/satspath\/authorization\/([0-9a-f]{64})$/;
 const MAX_BODY_BYTES = 16384;
@@ -178,7 +181,7 @@ function validateParsedAuthorizationBody(rawBody, expected) {
   }
 }
 
-export function createAliasClaimer({ authorizeAndLease, daemon, publisher, now = Date.now } = {}) {
+export function createAliasClaimer({ authorizeAndLease, daemon, publisher, dns, now = Date.now } = {}) {
   if (typeof authorizeAndLease !== "function") {
     throw new TypeError("authorizeAndLease must be a function");
   }
@@ -232,7 +235,13 @@ export function createAliasClaimer({ authorizeAndLease, daemon, publisher, now =
             || result.moves_funds !== false || result.signed_profile.profile.methods?.length !== 0) {
             throw new Error("Unexpected daemon registration response");
           }
-          return result;
+          if (!dns) return result;
+          const dnsStatus = await publishClaimDns({
+            alias, result,
+            readPublishedProfile: url => dns.readPublishedProfile(url, result.signed_profile, context),
+            publishTxt: record => dns.publishTxt(record),
+          });
+          return { ...result, dns: dnsStatus };
         } finally {
           if (published) {
             await publisher.remove(url).catch(() => {});

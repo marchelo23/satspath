@@ -53,7 +53,7 @@ The host supplies three integration functions:
 The Worker temporarily serves the exact authorization bytes with a maximum
 lifetime of ten minutes. Disable edge caching for that route. Set a bucket
 lifecycle rule to clean up expired objects left behind after interrupted
-requests. HTTPS registration itself does not publish a DNS payment record.
+requests. HTTPS registration can also invoke an optional DNS publisher.
 Configure the PWA hostname and the route on each managed alias domain during
 deployment.
 
@@ -85,3 +85,23 @@ local TLS server using a temporary home and certificate:
 SATSPATH_MANAGED_CLAIM_NODE="$(command -v node)" \
   cargo test --locked -p satspathd --bin satspathd chello_alias_only
 ```
+
+## DNS discovery after claim
+
+Set `domains[domain].dns` with `readPublishedProfile(url, signedProfile, account)`
+and `publishTxt(record)`. The first callback must serve or confirm the exact Core
+profile at the public HTTPS URL and return the parsed profile. Apply the site's
+profile publication policy before serving it. If the profile is unavailable,
+return null. Never return the input profile without checking public availability.
+
+Use `createCloudflareTxtPublisher({ zoneId, token, zone: "satspath.com" })`
+from `./cloudflare` as `publishTxt`. Configure the token as a server secret.
+The DNS record contains a stable SatsPath profile pointer. Compatible clients
+can discover an alias before it has payment methods. A pointer alone does not
+provide a payment destination to wallets that only implement standard BIP353.
+Both hosts can use the same Cloudflare zone unless the subdomain is delegated.
+
+The claim response includes `dns.status` when enabled. A pending status leaves
+the alias registered. Hosts can retry publication under the same authenticated
+alias lease with the currently registered profile and `publishClaimDns` from the
+package root. The publisher leaves existing conflicting DNS records intact.

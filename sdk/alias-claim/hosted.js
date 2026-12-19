@@ -5,7 +5,7 @@ export function createHostedClaims({ domains, authenticate, withAliasLease, daem
   const claimers = new Map(Object.entries(domains).map(([domain, policy]) => [
     domain,
     createAliasClaimer({
-      daemon, publisher: policy.publisher, now,
+      daemon, publisher: policy.publisher, dns: policy.dns, now,
       authorizeAndLease: async ({ alias, domain: requestedDomain, session }, run) => {
         const account = await authenticate(session);
         if (requestedDomain !== domain || !account || !await policy.mayClaim(account, alias)) {
