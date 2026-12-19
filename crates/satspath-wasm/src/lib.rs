@@ -19,6 +19,7 @@ use wasm_bindgen::prelude::*;
 #[global_allocator]
 static ALLOC: wee_alloc::WeeAlloc = wee_alloc::WeeAlloc::INIT;
 
+pub mod arkade_ownership;
 #[cfg(feature = "bip353")]
 pub mod bip353;
 #[cfg(feature = "bolt12")]
@@ -35,6 +36,7 @@ mod ssrf;
 mod topic;
 pub mod types;
 
+pub use arkade_ownership::{attach_arkade_ownership_proof, prepare_arkade_ownership_challenge};
 #[cfg(feature = "bip353")]
 pub use bip353::Bip353Resolver;
 #[cfg(feature = "bolt12")]

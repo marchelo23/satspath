@@ -42,6 +42,14 @@ use crate::pointer::BitcoinNetwork;
 use crate::profile::PaymentMethod;
 use crate::validation::assert_no_private_material;
 
+pub mod arkade;
+pub use arkade::{
+    arkade_contract_challenge_for_method, arkade_contract_challenge_message,
+    attach_arkade_contract_proof, bip341_nums_internal_key, default_vtxo_collab_script,
+    default_vtxo_exit_script, derive_default_vtxo_spend_info, validate_bip68_sequence,
+    ARKADE_CONTRACT_CHALLENGE_VERSION, BIP341_NUMS_INTERNAL_KEY_BYTES, MAX_ARKADE_PROOF_TTL_SECS,
+};
+
 /// The kind of evidence backing an ownership proof.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProofType {
@@ -110,6 +118,16 @@ pub enum OwnershipProof {
         nonce: String,
         expected_body_hash: String,
     },
+    /// A Schnorr signature from an Arkade `DefaultVtxo.Script` (or boarding)
+    /// wallet signer key over a domain-separated challenge, bound to the exact
+    /// two-leaf Taproot contract output.
+    ArkadeContractSignature {
+        wallet_signer_pubkey: String,
+        operator_pubkey: String,
+        sequence: u32,
+        signature: String,
+        message: String,
+    },
 }
 
 /// Whether a method is an unverified claim or carries a verified ownership proof.
@@ -138,6 +156,12 @@ impl VerificationStatus {
     pub fn is_currently_valid(&self, now: i64) -> bool {
         match self {
             VerificationStatus::Unverified => false,
+            VerificationStatus::Verified {
+                verified_at,
+                expires_at,
+                proof: OwnershipProof::ArkadeContractSignature { .. },
+                ..
+            } => arkade::check_arkade_contract_time(*verified_at, *expires_at, now).is_ok(),
             VerificationStatus::Verified { expires_at, .. } => {
                 expires_at.map(|exp| now < exp).unwrap_or(true)
             }
@@ -211,16 +235,19 @@ pub fn validate_ownership_proof(proof: &OwnershipProof) -> Result<()> {
             assert_no_private_material(nonce)?;
             Ok(())
         }
+        OwnershipProof::ArkadeContractSignature { .. } => {
+            arkade::validate_arkade_contract_proof(proof)
+        }
     }
 }
 
 pub fn validate_method_verification(verification: &MethodVerification) -> Result<()> {
     assert_no_private_material(&verification.method_descriptor)?;
     if let VerificationStatus::Verified {
+        proof_type,
         proof,
         expires_at,
         verified_at,
-        ..
     } = &verification.status
     {
         if let Some(exp) = expires_at {
@@ -229,6 +256,9 @@ pub fn validate_method_verification(verification: &MethodVerification) -> Result
                     "expires_at must be after verified_at".into(),
                 ));
             }
+        }
+        if matches!(proof, OwnershipProof::ArkadeContractSignature { .. }) {
+            arkade::validate_arkade_contract_status(*proof_type, *verified_at, *expires_at)?;
         }
         validate_ownership_proof(proof)?;
     }
@@ -497,12 +527,36 @@ pub fn verify_method_verification(
     // 3. Dispatch by proof type.
     let challenge = ownership_challenge_message(identity_pubkey, &expected, verified_at);
     match proof_type {
-        ProofType::OnchainAddressSignature => {
-            verify_onchain_signature(method, &challenge, proof)?;
-        }
-        ProofType::ArkPubkeySignature => {
-            verify_ark_signature(method, &challenge, proof)?;
-        }
+        ProofType::OnchainAddressSignature => match proof {
+            OwnershipProof::ArkadeContractSignature { .. } => {
+                arkade::verify_onchain_arkade_contract_proof(
+                    method,
+                    identity_pubkey,
+                    verified_at,
+                    expires_at,
+                    now,
+                    proof,
+                )?;
+            }
+            _ => {
+                verify_onchain_signature(method, &challenge, proof)?;
+            }
+        },
+        ProofType::ArkPubkeySignature => match proof {
+            OwnershipProof::ArkadeContractSignature { .. } => {
+                arkade::verify_ark_arkade_contract_proof(
+                    method,
+                    identity_pubkey,
+                    verified_at,
+                    expires_at,
+                    now,
+                    proof,
+                )?;
+            }
+            _ => {
+                verify_ark_signature(method, &challenge, proof)?;
+            }
+        },
         ProofType::ManualAttestation => {
             verify_manual(identity_pubkey, &challenge, proof)?;
         }
@@ -548,9 +602,10 @@ fn expect_message_signature(proof: &OwnershipProof) -> Result<(&str, &str, &str)
             })?;
             Ok((message, signature, pk))
         }
-        OwnershipProof::WellKnownChallenge { .. } => Err(SatsPathError::OwnershipProofInvalid(
-            "expected a MessageSignature proof".into(),
-        )),
+        OwnershipProof::WellKnownChallenge { .. }
+        | OwnershipProof::ArkadeContractSignature { .. } => Err(
+            SatsPathError::OwnershipProofInvalid("expected a MessageSignature proof".into()),
+        ),
     }
 }
 

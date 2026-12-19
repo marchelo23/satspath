@@ -110,6 +110,95 @@ export interface ArkadeWalletLike { getBoardingAddress(): MaybePromise<string>; 
 export interface ArkadeReaders { readonly onchain: WalletReader<string>; readonly ark: () => Promise<ArkReceiverData>; }
 export type BlinkEvidence = { readonly invoice: string; readonly receiverPin?: string } | { readonly invoice?: undefined; readonly receiverPin?: undefined };
 export type BlinkMetadataReader = (url: string) => MaybePromise<unknown>;
+
+export type PreviewNetwork = "mainnet" | "testnet" | "testnet4" | "signet" | "regtest" | "mutinynet";
+export type PreviewRail = InspectRail;
+
+export interface FeePreviewQuote {
+  readonly rail: PreviewRail;
+  readonly network: PreviewNetwork;
+  readonly recipient: string;
+  readonly amountSats: number;
+  readonly senderSupported: boolean;
+  readonly recipientSupported: boolean;
+  readonly ownershipCurrent: boolean;
+  readonly expiresAt: number;
+  readonly feeMsat?: number | null;
+  readonly minAmountMsat?: number;
+  readonly maxAmountMsat?: number;
+}
+
+export interface LowestFeePreviewInput {
+  readonly amountSats: number;
+  readonly recipient: string;
+  readonly network: PreviewNetwork;
+  readonly nowSec: number;
+  readonly quotes: readonly FeePreviewQuote[];
+  readonly maxFeeMsat?: number;
+  readonly requestedRail?: PreviewRail;
+}
+
+export interface FeePreviewCandidate {
+  readonly rail: PreviewRail;
+  readonly feeMsat: number;
+  readonly expiresAt: number;
+}
+
+export interface LowestFeePreviewRouteResult {
+  readonly status: "preview";
+  readonly canPay: false;
+  readonly network: PreviewNetwork;
+  readonly recipient: string;
+  readonly amountSats: number;
+  readonly requestedRail: PreviewRail | null;
+  readonly maxFeeMsat: number | null;
+  readonly selected: FeePreviewCandidate;
+  readonly candidates: readonly FeePreviewCandidate[];
+}
+
+export interface LowestFeePreviewNoRouteResult {
+  readonly status: "no_route";
+  readonly canPay: false;
+  readonly network: PreviewNetwork;
+  readonly recipient: string;
+  readonly amountSats: number;
+  readonly requestedRail: PreviewRail | null;
+  readonly maxFeeMsat: number | null;
+  readonly selected: null;
+  readonly candidates: readonly [];
+}
+
+export type LowestFeePreviewResult = LowestFeePreviewRouteResult | LowestFeePreviewNoRouteResult;
+
+export interface ArkadeLnurlMetadataInput {
+  readonly url: string;
+  readonly metadata: unknown;
+  readonly amountSats: number;
+}
+
+export interface ArkadeLnurlMetadataChecks {
+  readonly urlValid: true;
+  readonly callbackSameOrigin: true;
+  readonly payRequest: true;
+  readonly amountAllowed: boolean;
+  readonly invoiceChecked: false;
+}
+
+export interface ArkadeLnurlMetadataResult {
+  readonly url: string;
+  readonly callback: string;
+  readonly amountSats: number;
+  readonly minSendableMsat: number;
+  readonly maxSendableMsat: number;
+  readonly canPay: false;
+  readonly ownershipVerified: false;
+  readonly checks: ArkadeLnurlMetadataChecks;
+}
+
 export function createWalletAdapter(sdk: WalletAdapterSdk): Readonly<WalletAdapter>;
 export function arkadeReaders(wallet: ArkadeWalletLike, readOperatorInfo: WalletReader<unknown>, operatorPin?: string): ArkadeReaders;
 export function blinkReader(address: string, readMetadata: BlinkMetadataReader, evidence?: BlinkEvidence): () => Promise<LightningReceiverData>;
+export function chooseLowestFeePreview(input: LowestFeePreviewInput): LowestFeePreviewResult;
+export function inspectArkadeLnurlMetadata(input: ArkadeLnurlMetadataInput): ArkadeLnurlMetadataResult;
+
+export * from "./arkade-ownership.js";

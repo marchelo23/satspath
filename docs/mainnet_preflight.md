@@ -26,33 +26,40 @@ state in `SATSPATH_DIR` (default `.satspath`). Reuse the same directory.
 
 | Rail | Receiver and independent checks | Expected instruction |
 | --- | --- | --- |
-| On-chain | Mainnet P2WPKH or key-path P2TR with an `OnchainAddressSignature` for the current identity and method. | `bitcoin:<address>?amount=...` |
+| On-chain | Mainnet P2WPKH, key-path P2TR, or two-leaf Arkade default boarding contract with an `OnchainAddressSignature` (including `ArkadeContractSignature`) for the current identity and method. | `bitcoin:<address>?amount=...` |
 | Lightning | Lightning Address with its invoice-signing public key, live HTTPS ownership challenge and LNURL-pay callback. Check the payee, mainnet currency, exact amount and remaining lifetime. | Amount-bound `lnbc…` invoice with at least 60 seconds remaining at validation |
-| Direct Ark | A wallet-issued `ark1…` address, matching compressed output key, current ownership proof, and the same ASP as the payer. The payer independently pins the operator. Discovery checks Bitcoin, the signer, dust and VTXO bounds. | `bitcoin:?ark=<address>&amount=...` |
+| Direct Ark | A wallet-issued `ark1…` address, matching compressed output key, current ownership proof (`ArkPubkeySignature` or two-leaf `ArkadeContractSignature`), and the same ASP as the payer. The payer independently pins the operator. Discovery checks Bitcoin, the signer, dust and VTXO bounds. | `bitcoin:?ark=<address>&amount=...` |
 
-For the daemon's `ArkPubkeySignature`, the verifier expects a signature
-under the public key configured for the method. With an address-backed
-method this is the [Taproot output key](ark_routes.md#standard-daemon-receive-handoff).
-Confirm that the receiving wallet can prove control of that key. A wallet
-that exposes only a different internal signing key cannot complete this
-proof. Keep the rail blocked in that case. Never export a spending key.
+For `ArkPubkeySignature` and `OnchainAddressSignature`, the verifier accepts
+either a direct signature under the configured method key (for address-backed
+Ark, the [Taproot output key](ark_routes.md#standard-daemon-receive-handoff))
+or a two-leaf `ArkadeContractSignature` ([arkade_challenge.md](arkade_challenge.md)).
+Confirm that the receiving wallet can produce a supported proof; otherwise keep
+the rail blocked. Never export a spending key.
 
 ### Arkade Money compatibility
 
-The [Arkade receive screen](https://github.com/arkade-os/wallet/blob/master/src/screens/Wallet/Receive/QrCode.tsx)
-uses a boarding address for its Bitcoin destination. Its
-[boarding contract](https://arkade-os.github.io/ts-sdk/variables/BoardingContractHandler.html)
-uses a script tree. The current on-chain ownership verifier supports
-P2WPKH and key-only P2TR, so that boarding address cannot satisfy the
-Taproot proof even if its checksum and network are correct.
+SatsPath's verifier supports the two-leaf Arkade default contract
+(`DefaultVtxo.Script` for mainnet `ark1…` addresses and mainnet P2TR boarding
+addresses) via `ArkadeContractSignature`
+([arkade_challenge.md](arkade_challenge.md)). It reconstructs the BIP-341 NUMS
+two-leaf Taproot contract (collaborative leaf and BIP-68 CSV unilateral-exit
+leaf) and verifies a BIP-340 Schnorr signature from `wallet_signer_pubkey` over
+the SHA-256 digest of the domain-separated challenge.
 
-For Ark, the [SDK constructs the output](https://github.com/arkade-os/ts-sdk/blob/master/packages/sdk/src/script/base.ts)
-with a Taproot NUMS internal key and spending scripts. The standard wallet
-controls a script path. It cannot provide the direct output-key signature
-required here. The [connect link](https://github.com/arkade-os/wallet#app-links)
-can share public data with approval. A compatible ownership proof would
-also need to bind the wallet signer to the actual contract and destination.
-Treat both addresses as unverified until those checks are supported.
+Wallet **signer integration is still required** to produce and submit that
+signature. The [Arkade connect link](https://github.com/arkade-os/wallet#app-links)
+shares public data only and is **not** a cryptographic signature or ownership
+proof. Treat both addresses as unverified until a wallet signer completes the
+proof.
+
+For Arkade LNURL, `POST /v1/profile/methods` (and
+`POST /v1/claimed/profile/methods`) accepts `arkade_lnurl` as either the exact
+HTTPS URL `https://arkade.money/lnurl/<32 lowercase hex>` or a checksum-valid
+Bech32 `lnurl1…` / `LNURL1…` encoding of that exact URL, normalizing and storing
+the exact HTTPS URL (removable via `remove_methods: ["arkade_lnurl"]`). It is
+for **inspection only** (no ownership assertion, no invoice request, no payment
+handoff) and applies provider-specific limits only.
 
 ### Inspect receive methods before publishing
 
@@ -73,8 +80,17 @@ the Lightning Address to a signed SatsPath profile.
 
 The result contains only check outcomes, network and amount. It is safe to
 display as a diagnostic. It always returns `canPay: false` and
-`ownershipVerified: false`. Only proceed to the payer rehearsal once the
-receiver can satisfy all proofs for the selected methods.
+`ownershipVerified: false`. For offline preview helpers, `sdk/wallet-adapter`
+(`@satspath/wasm/wallet`) also exports `inspectArkadeLnurlMetadata` (validates
+exact `https://arkade.money/lnurl/<32 lowercase hex>` `payRequest` metadata,
+exact `${url}/callback`, and provider-specific `minSendable`/`maxSendable`
+bounds; rejects invoice fields, performs no I/O, and returns `canPay: false`
+and `ownershipVerified: false`) and `chooseLowestFeePreview` (selects the
+lowest known fee across compatible, unexpired, ownership-current rails using
+provider-specific `minAmountMsat`/`maxAmountMsat` only when supplied, never
+treats unknown fees as free, never falls back when `requestedRail` is set, and
+returns `canPay: false` with no payment URI). Only proceed to the payer
+rehearsal once the receiver can satisfy all proofs for the selected methods.
 
 ## Pilot order
 
@@ -132,6 +148,45 @@ requested rail**. A partial result fails the command. Inspect `rejected` in
 the JSON if present. DNS, profile or configuration errors may leave no JSON.
 Keep invoices, addresses and full output local. Record only the revision,
 timestamp, network, amount, rail outcomes and redacted reasons.
+
+## Authenticated remote Ark preview (`/v1/quote/remote`)
+
+`POST /v1/quote/remote` is an authenticated (`Authorization: Bearer $TOKEN`),
+read-only, mainnet-only pinned Ark discovery preview. It never mutates local
+profile, checkpoint, or wallet state. Existing `POST /v1/quote` behavior is
+unchanged.
+
+Set `SATSPATH_REMOTE_QUOTE_ALLOWED_DOMAINS` to a comma-separated list of exact
+remote HTTPS domains (no subdomains, wildcards, schemes, ports, paths, or IP
+literals). Example request using placeholders:
+
+```sh
+curl --fail-with-body -s -X POST http://127.0.0.1:9737/v1/quote/remote \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "recipient": "bob@recipient.example",
+    "amount_sats": 1000,
+    "recipient_identity_pubkey": "<33-byte-compressed-hex-identity-pubkey>",
+    "min_sequence": 1,
+    "trusted_ark_operator_pubkey": "<33-byte-compressed-hex-operator-pubkey>"
+  }'
+```
+
+Optional `"sender_alias"` must match the daemon's local configured alias if
+supplied.
+
+- **Proof missing vs expired:** If the remote recipient Ark method has no
+  attached ownership proof, `/v1/quote/remote` returns HTTP 200 with
+  `proofs.recipient_ark_ownership_verified: false`,
+  `proofs.recipient_ark_ownership_tier: "unverified"`,
+  `proofs.preview_ready: false`, and a warning. If an attached proof is
+  expired, invalid, not yet valid, duplicate, or self-asserted, the request is
+  rejected with HTTP 400.
+- **No payment, no fallback, unknown fees:** Responses always set
+  `mode: "preview_only"`, `payable: false` (no payment URI or execution),
+  `fallback_used: false` (never falls back to on-chain or Lightning), and
+  `fees: { "known": false, "status": "unknown", "fee_sats": null }`.
 
 ## Optional fee comparison and stopping point
 

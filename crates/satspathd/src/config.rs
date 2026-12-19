@@ -99,6 +99,8 @@ pub(crate) struct WalletState {
     pub(crate) recovery_policy: Option<satspath_core::recovery::RecoveryPolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) bolt12_offer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) arkade_lnurl: Option<String>,
 }
 
 #[derive(Clone)]

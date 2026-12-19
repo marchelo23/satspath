@@ -3,6 +3,8 @@ const HEX_COMPRESSED_PIN = /^(02|03)[0-9a-f]{64}$/i;
 const HEX_XONLY_PIN = /^[0-9a-f]{64}$/i;
 const ASCII_ALIAS = /^[\x21-\x7e]+$/;
 const BLINK_ADDRESS = /^([a-z0-9_-]{1,64})@blink\.sv$/i;
+const ARKADE_LNURL_URL = /^https:\/\/arkade\.money\/lnurl\/([0-9a-f]{32})$/;
+const FORBIDDEN_INVOICE_KEYS = ["pr", "invoice", "bolt11", "paymentRequest", "payment_request"];
 
 const INSPECT_KEYS = new Set(["amountSats", "network", "onchain", "ark", "lightning"]);
 const INSPECT_RESULT_KEYS = new Set(["network", "amountSats", "canPay", "ownershipVerified", "checks"]);
@@ -12,6 +14,23 @@ const LIGHTNING_CHECK_KEYS = new Set(["amountAllowed", "invoiceChecked", "receiv
 const ARK_DATA_KEYS = new Set(["address", "info", "operatorPin"]);
 const LIGHTNING_DATA_KEYS = new Set(["address", "metadata", "invoice", "receiverPin"]);
 const BLINK_EVIDENCE_KEYS = new Set(["invoice", "receiverPin"]);
+const PREVIEW_KEYS = new Set(["amountSats", "recipient", "network", "nowSec", "quotes", "maxFeeMsat", "requestedRail"]);
+const QUOTE_KEYS = new Set([
+  "rail",
+  "network",
+  "recipient",
+  "amountSats",
+  "senderSupported",
+  "recipientSupported",
+  "ownershipCurrent",
+  "expiresAt",
+  "feeMsat",
+  "minAmountMsat",
+  "maxAmountMsat",
+]);
+const QUOTE_RAILS = new Set(["onchain", "lightning", "ark"]);
+const PREVIEW_NETS = new Set(["mainnet", "testnet", "testnet4", "signet", "regtest", "mutinynet"]);
+const ARKADE_LNURL_INPUT_KEYS = new Set(["url", "metadata", "amountSats"]);
 
 const ONCHAIN_DNS_NETS = new Set(["mainnet", "testnet", "testnet4", "signet", "regtest"]);
 const PROFILE_NETS = new Set(["mainnet", "testnet", "signet", "regtest"]);
@@ -26,6 +45,9 @@ const RAIL_KEYS = {
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const hasOnly = (o, allowed) => Object.keys(o).every((k) => allowed.has(k));
 const isSats = (n) => typeof n === "number" && Number.isSafeInteger(n) && n > 0 && n <= MAX_SATS;
+const isNonNegInt = (n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+const isPosInt = (n) => typeof n === "number" && Number.isSafeInteger(n) && n > 0;
+const isTrimmedStr = (s) => typeof s === "string" && s.length > 0 && s.trim() === s;
 const isCompressedPin = (s) => typeof s === "string" && HEX_COMPRESSED_PIN.test(s);
 const isXOnlyPin = (s) => typeof s === "string" && HEX_XONLY_PIN.test(s);
 const isStr = (s) => typeof s === "string" && s.length > 0;
@@ -402,3 +424,160 @@ export function blinkReader(address, readMetadata, evidence = {}) {
     return result;
   };
 }
+
+export function chooseLowestFeePreview(input) {
+  let amountSats;
+  let recipient;
+  let network;
+  let nowSec;
+  let maxFeeMsat;
+  let requestedRail;
+  let quotes;
+
+  try {
+    if (!isObj(input) || !hasOnly(input, PREVIEW_KEYS)) fail("preview", "input");
+    amountSats = input.amountSats;
+    recipient = input.recipient;
+    network = input.network;
+    nowSec = input.nowSec;
+    maxFeeMsat = input.maxFeeMsat;
+    requestedRail = input.requestedRail;
+    quotes = input.quotes;
+
+    if (
+      !isSats(amountSats) ||
+      !isTrimmedStr(recipient) ||
+      !PREVIEW_NETS.has(network) ||
+      !isNonNegInt(nowSec) ||
+      !Array.isArray(quotes) ||
+      (maxFeeMsat !== undefined && !isNonNegInt(maxFeeMsat)) ||
+      (requestedRail !== undefined && !QUOTE_RAILS.has(requestedRail))
+    ) {
+      fail("preview", "input");
+    }
+
+    const amountMsat = BigInt(amountSats) * 1000n;
+    const candidates = [];
+
+    for (let i = 0; i < quotes.length; i += 1) {
+      if (!Object.hasOwn(quotes, i)) fail("preview", "input");
+      const q = quotes[i];
+      if (!isObj(q) || !hasOnly(q, QUOTE_KEYS)) fail("preview", "input");
+
+      const rail = q.rail;
+      const qNet = q.network;
+      const qRecipient = q.recipient;
+      const qAmountSats = q.amountSats;
+      const senderSupported = q.senderSupported;
+      const recipientSupported = q.recipientSupported;
+      const ownershipCurrent = q.ownershipCurrent;
+      const expiresAt = q.expiresAt;
+      const feeMsat = q.feeMsat;
+      const minAmountMsat = q.minAmountMsat;
+      const maxAmountMsat = q.maxAmountMsat;
+
+      if (
+        !QUOTE_RAILS.has(rail) ||
+        !PREVIEW_NETS.has(qNet) ||
+        !isTrimmedStr(qRecipient) ||
+        !isSats(qAmountSats) ||
+        typeof senderSupported !== "boolean" ||
+        typeof recipientSupported !== "boolean" ||
+        typeof ownershipCurrent !== "boolean" ||
+        !isNonNegInt(expiresAt) ||
+        (feeMsat !== undefined && feeMsat !== null && !isNonNegInt(feeMsat)) ||
+        (minAmountMsat !== undefined && !isNonNegInt(minAmountMsat)) ||
+        (maxAmountMsat !== undefined && !isNonNegInt(maxAmountMsat)) ||
+        (minAmountMsat !== undefined && maxAmountMsat !== undefined && minAmountMsat > maxAmountMsat)
+      ) {
+        fail("preview", "input");
+      }
+
+      if (requestedRail !== undefined && rail !== requestedRail) continue;
+      if (!senderSupported || !recipientSupported || !ownershipCurrent) continue;
+      if (expiresAt <= nowSec) continue;
+      if (qAmountSats !== amountSats || qRecipient !== recipient || qNet !== network) continue;
+      if (minAmountMsat !== undefined && amountMsat < BigInt(minAmountMsat)) continue;
+      if (maxAmountMsat !== undefined && amountMsat > BigInt(maxAmountMsat)) continue;
+      if (feeMsat === undefined || feeMsat === null) continue;
+      if (maxFeeMsat !== undefined && feeMsat > maxFeeMsat) continue;
+
+      candidates.push({ rail, feeMsat, expiresAt });
+    }
+
+    candidates.sort((a, b) => a.feeMsat - b.feeMsat);
+    const selected = candidates.length > 0 ? candidates[0] : null;
+
+    return {
+      status: selected ? "preview" : "no_route",
+      canPay: false,
+      network,
+      recipient,
+      amountSats,
+      requestedRail: requestedRail ?? null,
+      maxFeeMsat: maxFeeMsat ?? null,
+      selected,
+      candidates,
+    };
+  } catch {
+    fail("preview", "input");
+  }
+}
+
+export function inspectArkadeLnurlMetadata(input) {
+  try {
+    if (!isObj(input) || !hasOnly(input, ARKADE_LNURL_INPUT_KEYS)) fail("arkade-lnurl", "input");
+
+    const url = input.url;
+    const amountSats = input.amountSats;
+    const rawMeta = input.metadata;
+    if (typeof url !== "string" || !ARKADE_LNURL_URL.test(url) || !isSats(amountSats)) {
+      fail("arkade-lnurl", "input");
+    }
+
+    const meta = typeof rawMeta === "string" ? JSON.parse(rawMeta) : rawMeta;
+    if (!isObj(meta)) fail("arkade-lnurl", "input");
+
+    for (const k of FORBIDDEN_INVOICE_KEYS) {
+      if (Object.hasOwn(meta, k)) fail("arkade-lnurl", "input");
+    }
+
+    if (meta.tag !== "payRequest") fail("arkade-lnurl", "input");
+    if (meta.metadata !== undefined && !isStr(meta.metadata)) fail("arkade-lnurl", "input");
+
+    const callback = meta.callback;
+    if (callback !== `${url}/callback`) {
+      fail("arkade-lnurl", "input");
+    }
+
+    const minSendable = meta.minSendable;
+    const maxSendable = meta.maxSendable;
+    if (!isPosInt(minSendable) || !isPosInt(maxSendable) || minSendable > maxSendable) {
+      fail("arkade-lnurl", "input");
+    }
+
+    const amountMsat = BigInt(amountSats) * 1000n;
+    const amountAllowed = amountMsat >= BigInt(minSendable) && amountMsat <= BigInt(maxSendable);
+
+    return {
+      url,
+      callback,
+      amountSats,
+      minSendableMsat: minSendable,
+      maxSendableMsat: maxSendable,
+      canPay: false,
+      ownershipVerified: false,
+      checks: {
+        urlValid: true,
+        callbackSameOrigin: true,
+        payRequest: true,
+        amountAllowed,
+        invoiceChecked: false,
+      },
+    };
+  } catch {
+    fail("arkade-lnurl", "input");
+  }
+}
+
+export * from "./arkade-ownership.js";

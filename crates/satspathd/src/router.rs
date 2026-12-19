@@ -17,7 +17,10 @@ use crate::handlers::{
         fetch_lightning_method_proof_page, profile_response, recover_profile_key,
         rotate_profile_key, update_profile, update_profile_methods, verify_challenge,
     },
-    quote::{pay_response, quote_response},
+    quote::{
+        pay_response, quote_response,
+        remote::{remote_quote_response, RemoteQuoteRequest},
+    },
     resolve::{dns_resolve_response, resolve_profile, resolve_v2_envelope},
     send::{broadcast, receive_view, send_response},
     status::{node_response, status_response},
@@ -81,6 +84,7 @@ pub(crate) fn route_template(path: &str) -> &'static str {
         "/v1/resolve" => "/v1/resolve",
         "/v1/preview" => "/v1/preview",
         "/v1/quote" => "/v1/quote",
+        "/v1/quote/remote" => "/v1/quote/remote",
         "/v1/pay" => "/v1/pay",
         "/v1/dns/resolve" => "/v1/dns/resolve",
         "/v1/claim" => "/v1/claim",
@@ -762,6 +766,15 @@ pub(crate) async fn handle_request(mut request: Request, state: &AppState) -> Re
             Ok(body) => json_response(StatusCode(200), &quote_response(state, body).await),
             Err(e) => handle_read_error(e),
         },
+        (Method::Post, "/v1/quote/remote") => {
+            match read_json::<RemoteQuoteRequest>(&mut request, state) {
+                Ok(body) => match remote_quote_response(state, body).await {
+                    Ok(preview) => json_response(StatusCode(200), &preview),
+                    Err(error) => json_error(StatusCode(400), anyhow::anyhow!("{error:#}")),
+                },
+                Err(e) => handle_read_error(e),
+            }
+        }
         (Method::Post, "/v1/pay") => match read_json::<PayRequest>(&mut request, state) {
             Ok(body) => json_response(StatusCode(200), &pay_response(state, body).await),
             Err(e) => handle_read_error(e),
@@ -871,6 +884,7 @@ mod tests {
             "/v1/claimed/profile/methods/proof",
             "/v1/resolve",
             "/v1/preview",
+            "/v1/quote/remote",
             "/v1/transparency/anchors",
             "/v1/transparency/consistency",
             "/v1/claim",

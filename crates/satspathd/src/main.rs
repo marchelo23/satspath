@@ -1202,6 +1202,7 @@ mod tests {
             alias: Some("alice@example.com".into()),
             lightning_address: None,
             lightning_receiver_pubkey: None,
+            arkade_lnurl: None,
             onchain_address: None,
             onchain_pubkey: None,
             silent_payment_address: None,

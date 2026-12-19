@@ -93,6 +93,7 @@ pub(crate) fn create_registration(state: &AppState, body: RegistrationRequest) -
         );
         ensure!(
             methods.lightning_address.is_some()
+                || methods.arkade_lnurl.is_some()
                 || methods.onchain_address.is_some()
                 || methods.silent_payment_address.is_some()
                 || (methods.ark_server.is_some() && methods.ark_pubkey.is_some()),
@@ -512,6 +513,7 @@ pub(crate) fn claimed_profile_wallet(state: &AppState, alias: &str) -> Result<Wa
             }
             satspath_core::PaymentMethod::Lightning {
                 lightning_address,
+                lnurl,
                 receiver_pubkey,
                 bolt12,
                 ..
@@ -519,6 +521,11 @@ pub(crate) fn claimed_profile_wallet(state: &AppState, alias: &str) -> Result<Wa
                 if lightning_address.is_some() {
                     wallet.lightning_address = lightning_address.clone();
                     wallet.lightning_receiver_pubkey = receiver_pubkey.clone();
+                }
+                if let Some(url) = lnurl {
+                    let normalized = crate::handlers::profile::normalize_arkade_lnurl(url)?;
+                    ensure!(normalized == *url, "claimed LNURL must be canonical");
+                    wallet.arkade_lnurl = Some(normalized);
                 }
                 if bolt12.is_some() {
                     wallet.bolt12_offer = bolt12.clone();

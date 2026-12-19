@@ -69,6 +69,16 @@ pub(crate) fn receive_view(state: &AppState, req: ReceiveRequest) -> Result<Rece
         .or_else(|| {
             req.amount_sats
                 .is_none()
+                .then(|| {
+                    methods
+                        .iter()
+                        .find(|m| receive_rail_name(m) == "arkade_lnurl")
+                })
+                .flatten()
+        })
+        .or_else(|| {
+            req.amount_sats
+                .is_none()
                 .then(|| methods.iter().find(|m| receive_rail_name(m) == "Bolt12"))
                 .flatten()
         })
@@ -761,6 +771,7 @@ mod tests {
                 alias: Some("alice@example.com".into()),
                 lightning_address: Some("alice@example.com".into()),
                 lightning_receiver_pubkey: None,
+                arkade_lnurl: None,
                 onchain_address: None,
                 onchain_pubkey: None,
                 silent_payment_address: None,

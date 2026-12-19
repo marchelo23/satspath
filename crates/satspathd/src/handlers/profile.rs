@@ -203,6 +203,51 @@ pub(crate) fn update_profile_methods(
     profile_response(state)
 }
 
+const ARKADE_LNURL_PREFIX: &str = "https://arkade.money/lnurl/";
+
+fn validate_exact_arkade_lnurl_https(url: &str) -> Result<()> {
+    let id = url.strip_prefix(ARKADE_LNURL_PREFIX).ok_or_else(|| {
+        anyhow::anyhow!("Arkade LNURL must be exact https://arkade.money/lnurl/<32 lowercase hex>")
+    })?;
+    anyhow::ensure!(
+        id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "Arkade LNURL must be exact https://arkade.money/lnurl/<32 lowercase hex>"
+    );
+    satspath_core::validation::assert_no_private_material(url)?;
+    satspath_handoff::https(url).map_err(anyhow::Error::msg)?;
+    Ok(())
+}
+
+/// Validate and normalize an Arkade LNURL receive pointer to its exact HTTPS URL.
+///
+/// Accepts either `https://arkade.money/lnurl/<32 lowercase hex>` directly or a
+/// checksum-valid Bech32 `lnurl1...` / `LNURL1...` string decoding to that exact URL.
+pub(crate) fn normalize_arkade_lnurl(raw: &str) -> Result<String> {
+    anyhow::ensure!(
+        !raw.is_empty() && raw.trim() == raw,
+        "Arkade LNURL must not be empty or contain surrounding whitespace"
+    );
+    let url = if raw.starts_with("https://") {
+        raw.to_string()
+    } else {
+        use bitcoin::bech32::primitives::decode::CheckedHrpstring;
+        let checked = CheckedHrpstring::new::<bitcoin::bech32::Bech32>(raw)
+            .map_err(|_| anyhow::anyhow!("invalid Arkade LNURL bech32 encoding"))?;
+        anyhow::ensure!(
+            checked.hrp().as_str().eq_ignore_ascii_case("lnurl"),
+            "Arkade LNURL bech32 must use the 'lnurl' HRP"
+        );
+        checked
+            .validate_segwit_padding()
+            .map_err(|_| anyhow::anyhow!("invalid Arkade LNURL bech32 padding"))?;
+        let bytes: Vec<u8> = checked.byte_iter().collect();
+        String::from_utf8(bytes)
+            .map_err(|_| anyhow::anyhow!("Arkade LNURL bech32 payload is not valid UTF-8"))?
+    };
+    validate_exact_arkade_lnurl_https(&url)?;
+    Ok(url)
+}
+
 /// Validate receive-method updates against the daemon network before storing them.
 pub(crate) fn apply_method_updates(
     wallet: &mut WalletState,
@@ -215,6 +260,7 @@ pub(crate) fn apply_method_updates(
     };
     let has_method = body.lightning_address.is_some()
         || body.lightning_receiver_pubkey.is_some()
+        || body.arkade_lnurl.is_some()
         || body.onchain_address.is_some()
         || body.onchain_pubkey.is_some()
         || body.silent_payment_address.is_some()
@@ -240,6 +286,7 @@ pub(crate) fn apply_method_updates(
                 wallet.lightning_address = None;
                 wallet.lightning_receiver_pubkey = None;
             }
+            "arkade_lnurl" => wallet.arkade_lnurl = None,
             "onchain" => {
                 wallet.onchain_address = None;
                 wallet.onchain_pubkey = None;
@@ -269,6 +316,18 @@ pub(crate) fn apply_method_updates(
         );
         validate_compressed_pubkey(&receiver)?;
         wallet.lightning_receiver_pubkey = Some(receiver.to_ascii_lowercase());
+    }
+    if let Some(raw_lnurl) = body.arkade_lnurl {
+        let normalized = normalize_arkade_lnurl(&raw_lnurl)?;
+        let method = satspath_core::PaymentMethod::Lightning {
+            label: "Arkade LNURL".into(),
+            lightning_address: None,
+            lnurl: Some(normalized.clone()),
+            bolt12: None,
+            receiver_pubkey: None,
+        };
+        satspath_router::handoff::validate_payload(&method, &normalized, network, None)?;
+        wallet.arkade_lnurl = Some(normalized);
     }
     if let Some(addr) = body.onchain_address {
         validate_bitcoin_address(&addr, crate::types::bitcoin_network(network))?;
@@ -2246,5 +2305,297 @@ mod tests {
         let bob_stored = store.profile("bob@example.com").unwrap().unwrap();
         assert_eq!(bob_stored.profile.sequence, Some(1));
         assert!(!bob_stored.profile.revoked);
+    }
+
+    #[test]
+    fn arkade_lnurl_accepts_exact_https_and_bech32_and_rejects_invalid_variants() {
+        let valid_url = "https://arkade.money/lnurl/0123456789abcdef0123456789abcdef";
+        assert_eq!(normalize_arkade_lnurl(valid_url).unwrap(), valid_url);
+
+        let hrp = bitcoin::bech32::Hrp::parse("lnurl").unwrap();
+        let lower_bech32 =
+            bitcoin::bech32::encode::<bitcoin::bech32::Bech32>(hrp, valid_url.as_bytes()).unwrap();
+        assert_eq!(normalize_arkade_lnurl(&lower_bech32).unwrap(), valid_url);
+
+        let upper_bech32 =
+            bitcoin::bech32::encode_upper::<bitcoin::bech32::Bech32>(hrp, valid_url.as_bytes())
+                .unwrap();
+        assert_eq!(normalize_arkade_lnurl(&upper_bech32).unwrap(), valid_url);
+
+        // Corrupt checksum (flip final character).
+        let mut bad_checksum = lower_bech32.clone();
+        let replacement = if bad_checksum.ends_with('q') {
+            'p'
+        } else {
+            'q'
+        };
+        bad_checksum.pop();
+        bad_checksum.push(replacement);
+        assert!(normalize_arkade_lnurl(&bad_checksum).is_err());
+
+        // Bech32m checksum is rejected for LNURL (LUD-01 requires Bech32).
+        let bech32m =
+            bitcoin::bech32::encode::<bitcoin::bech32::Bech32m>(hrp, valid_url.as_bytes()).unwrap();
+        assert!(normalize_arkade_lnurl(&bech32m).is_err());
+
+        // Wrong HRP is rejected.
+        let wrong_hrp = bitcoin::bech32::encode::<bitcoin::bech32::Bech32>(
+            bitcoin::bech32::Hrp::parse("ark").unwrap(),
+            valid_url.as_bytes(),
+        )
+        .unwrap();
+        assert!(normalize_arkade_lnurl(&wrong_hrp).is_err());
+
+        // Mixed-case bech32 is rejected.
+        let mixed_case = format!("Lnurl{}", &lower_bech32[5..]);
+        assert!(normalize_arkade_lnurl(&mixed_case).is_err());
+
+        // Valid bech32 decoding to disallowed URLs is rejected.
+        for bad_target in [
+            "https://evil.example/lnurl/0123456789abcdef0123456789abcdef",
+            "https://arkade.money/lnurl/0123456789abcdef0123456789abcdef?amount=1000",
+            "https://arkade.money/lnurl/0123456789abcdef0123456789abcdef#frag",
+            "https://arkade.money/lnurl/0123456789ABCDEF0123456789abcdef",
+            "https://arkade.money/lnurl/0123456789abcdef0123456789abcde",
+            "https://arkade.money/lnurl/0123456789abcdef0123456789abcdef0",
+            "http://arkade.money/lnurl/0123456789abcdef0123456789abcdef",
+            "https://arkade.money:443/lnurl/0123456789abcdef0123456789abcdef",
+            "https://arkade.money/lnurl/0123456789abcdef0123456789abcdef/",
+        ] {
+            assert!(
+                normalize_arkade_lnurl(bad_target).is_err(),
+                "expected direct URL rejection for {bad_target}"
+            );
+            let encoded =
+                bitcoin::bech32::encode::<bitcoin::bech32::Bech32>(hrp, bad_target.as_bytes())
+                    .unwrap();
+            assert!(
+                normalize_arkade_lnurl(&encoded).is_err(),
+                "expected bech32 rejection for {bad_target}"
+            );
+        }
+
+        // Empty, whitespace, and URI-prefixed forms are rejected.
+        assert!(normalize_arkade_lnurl("").is_err());
+        assert!(normalize_arkade_lnurl(&format!(" {valid_url}")).is_err());
+        assert!(normalize_arkade_lnurl(&format!("lightning:{lower_bech32}")).is_err());
+    }
+
+    #[test]
+    fn arkade_lnurl_separate_from_lightning_address_removal_receive_and_no_ownership() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = setup_committed_local_profile(dir.path(), "alice@example.com", None);
+
+        // Wallet serialization skips arkade_lnurl when None, preserving old journal shape.
+        let before_json = serde_json::to_string(&load_wallet(dir.path()).unwrap()).unwrap();
+        assert!(!before_json.contains("arkade_lnurl"));
+        let deserialized_old: WalletState = serde_json::from_str(&before_json).unwrap();
+        assert!(deserialized_old.arkade_lnurl.is_none());
+
+        let valid_url = "https://arkade.money/lnurl/fedcba9876543210fedcba9876543210";
+        let encoded = bitcoin::bech32::encode::<bitcoin::bech32::Bech32>(
+            bitcoin::bech32::Hrp::parse("lnurl").unwrap(),
+            valid_url.as_bytes(),
+        )
+        .unwrap();
+
+        // Set both lightning_address and bech32 arkade_lnurl; signed profile stores decoded URL.
+        let req: ProfileUpdateRequest = serde_json::from_value(serde_json::json!({
+            "lightning_address": "alice@example.com",
+            "arkade_lnurl": encoded,
+        }))
+        .unwrap();
+        let resp = update_profile_methods(&state, req).unwrap();
+        assert_eq!(resp.signature_valid, Some(true));
+        assert_eq!(
+            resp.wallet.lightning_address.as_deref(),
+            Some("alice@example.com")
+        );
+        assert_eq!(resp.wallet.arkade_lnurl.as_deref(), Some(valid_url));
+
+        let signed = resp.signed_profile.as_ref().unwrap();
+        assert!(signed.profile.method_verifications.is_empty());
+        assert!(signed.profile.methods.iter().any(|m| matches!(
+            m,
+            satspath_core::PaymentMethod::Lightning {
+                lightning_address: Some(addr),
+                lnurl: None,
+                ..
+            } if addr == "alice@example.com"
+        )));
+        assert!(signed.profile.methods.iter().any(|m| matches!(
+            m,
+            satspath_core::PaymentMethod::Lightning {
+                lightning_address: None,
+                lnurl: Some(url),
+                bolt12: None,
+                receiver_pubkey: None,
+                ..
+            } if url == valid_url
+        )));
+
+        // Receive view returns decoded URL amountlessly and refuses amount-bound invoice requests.
+        let recv = crate::handlers::send::receive_view(
+            &state,
+            crate::types::ReceiveRequest {
+                rail: Some("arkade_lnurl".into()),
+                amount_sats: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(recv.payload, valid_url);
+        assert_eq!(recv.rail, "arkade_lnurl");
+        assert!(crate::handlers::send::receive_view(
+            &state,
+            crate::types::ReceiveRequest {
+                rail: Some("arkade_lnurl".into()),
+                amount_sats: Some(1_000),
+            },
+        )
+        .is_err());
+
+        // No ownership assertion is made for arkade_lnurl.
+        let resolved =
+            crate::handlers::resolve::resolve_profile(&state, "alice@example.com").unwrap();
+        assert!(!resolved.verification.payment_methods_verified);
+
+        // Removing "lightning" keeps arkade_lnurl intact.
+        let remove_ln: ProfileUpdateRequest = serde_json::from_value(serde_json::json!({
+            "remove_methods": ["lightning"],
+        }))
+        .unwrap();
+        let after_ln = update_profile_methods(&state, remove_ln).unwrap();
+        assert!(after_ln.wallet.lightning_address.is_none());
+        assert_eq!(after_ln.wallet.arkade_lnurl.as_deref(), Some(valid_url));
+
+        // Automatic amountless receive falls back to arkade_lnurl when it is the only rail.
+        let auto_recv = crate::handlers::send::receive_view(
+            &state,
+            crate::types::ReceiveRequest {
+                rail: None,
+                amount_sats: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(auto_recv.payload, valid_url);
+
+        // Removing "arkade_lnurl" clears it and omits the field on serialization.
+        let remove_arkade: ProfileUpdateRequest = serde_json::from_value(serde_json::json!({
+            "lightning_address": "alice@example.com",
+            "remove_methods": ["arkade_lnurl"],
+        }))
+        .unwrap();
+        let after_arkade = update_profile_methods(&state, remove_arkade).unwrap();
+        assert!(after_arkade.wallet.arkade_lnurl.is_none());
+        assert_eq!(
+            after_arkade.wallet.lightning_address.as_deref(),
+            Some("alice@example.com")
+        );
+        let after_json = serde_json::to_string(&after_arkade.wallet).unwrap();
+        assert!(!after_json.contains("arkade_lnurl"));
+    }
+
+    #[test]
+    fn claimed_profile_roundtrips_arkade_lnurl() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = setup_committed_local_profile(
+            dir.path(),
+            "alice@example.com",
+            Some(&test_devnet_onchain_address()),
+        );
+        let store = TransactionalTransparencyStore::open(dir.path()).unwrap();
+        let operator = load_or_create_transparency_operator(dir.path()).unwrap();
+
+        let bob = generate_identity_keypair();
+        let bob_pub = hex::encode(bob.public_key.serialize());
+        save_identity_key(dir.path(), &bob.secret_key).unwrap();
+        let valid_url = "https://arkade.money/lnurl/abcdef0123456789abcdef0123456789";
+        let bob_wallet = WalletState {
+            alias: Some("bob@example.com".to_string()),
+            identity_pubkey: Some(bob_pub.clone()),
+            arkade_lnurl: Some(valid_url.to_string()),
+            ..Default::default()
+        };
+        let t = now();
+        let bob_signed = sign_profile(
+            PaymentProfile {
+                sequence: Some(0),
+                alias: "bob@example.com".to_string(),
+                identity_pubkey: bob_pub.clone(),
+                methods: build_methods(&bob_wallet, "devnet"),
+                updated_at: t,
+                expires_at: Some(t + 30 * 86_400),
+                preferences: vec!["lightning".into()],
+                nonce: Some(satspath_core::crypto::generate_nonce()),
+                rotation: None,
+                method_verifications: vec![],
+                hybrid_pubkey: None,
+                pqc_required: false,
+                revoked: false,
+                recovery_policy: None,
+                recovery: None,
+            },
+            &bob.secret_key,
+        )
+        .unwrap();
+        let mut bob_event = NameEvent {
+            version: 1,
+            identifier_hash: satspath_core::privacy::identifier_hash("bob@example.com"),
+            action: NameAction::Register,
+            identity_pubkey: bob_pub.clone(),
+            profile_hash: satspath_core::transparency::profile_hash(&bob_signed).unwrap(),
+            sequence: 0,
+            previous_event_hash: None,
+            created_at: t,
+            identifier_attestation_hash: None,
+            removed_method_hashes: vec![],
+            rotation: None,
+            recovery_policy: None,
+            recovery: None,
+            owner_signature: String::new(),
+        };
+        bob_event.sign(&bob.secret_key).unwrap();
+        let log = store.load_log().unwrap();
+        let candidate = log.prepare_append(bob_event.clone(), &bob_signed).unwrap();
+        let checkpoint = candidate.prepare_checkpoint(&operator).unwrap();
+        store
+            .commit_profile_event_checkpoint(
+                "bob@example.com",
+                &bob_signed,
+                &bob_event,
+                &checkpoint,
+            )
+            .unwrap();
+
+        let claim = satspath_core::InviteRecord {
+            invite_id: "inv-bob-arkade-lnurl".to_string(),
+            identifier_hash: satspath_core::privacy::identifier_hash("bob@example.com"),
+            display_hint: "b***@example.com".to_string(),
+            amount_sats: 10_000,
+            memo: None,
+            sender_fingerprint: "00000000".to_string(),
+            status: satspath_core::InviteStatus::ClaimedWithPublicProfile,
+            created_at: t - 60,
+            expires_at: t + 3600,
+            sender_pubkey: None,
+            sender_signature: None,
+            claimed_at: Some(t - 10),
+            claimed_profile_pubkey: Some(bob_pub),
+        };
+        let db = rusqlite::Connection::open(dir.path().join("satspath-transparency-v1.sqlite3"))
+            .unwrap();
+        db.execute(
+            "INSERT INTO claimed_invites(invite_id,invite_json) VALUES (?1,?2)",
+            rusqlite::params![claim.invite_id, serde_json::to_string(&claim).unwrap()],
+        )
+        .unwrap();
+
+        let roundtripped =
+            crate::handlers::onboarding::claimed_profile_wallet(&state, "bob@example.com").unwrap();
+        assert_eq!(roundtripped.arkade_lnurl.as_deref(), Some(valid_url));
+        assert_eq!(
+            build_methods(&roundtripped, "devnet"),
+            bob_signed.profile.methods
+        );
     }
 }

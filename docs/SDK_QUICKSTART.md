@@ -102,6 +102,55 @@ an ownership proof, independent identity and receiver pins and explicit
 handoff is limited to test networks. In all cases the wallet owns the
 confirmation UI, revalidation, signing and broadcast.
 
+`sdk/wallet-adapter` (`@satspath/wasm/wallet`) also exports two pure, read-only
+preview helpers (no network I/O, never payable):
+
+- `chooseLowestFeePreview(input)`: selects the lowest known `feeMsat` across
+  compatible, unexpired, ownership-current rails (`onchain`, `lightning`, `ark`)
+  matching `network`, `recipient`, and `amountSats`. Enforces provider-specific
+  `minAmountMsat`/`maxAmountMsat` limits only when supplied, optional
+  `maxFeeMsat`, and optional `requestedRail` (no fallback). Never treats missing
+  or `null` fees as free; returns `status: "preview"` or `"no_route"`, always
+  with `canPay: false` and no payment URI.
+- `inspectArkadeLnurlMetadata(input)`: validates an exact
+  `https://arkade.money/lnurl/<32 lowercase hex>` URL, `tag: "payRequest"`,
+  exact same-origin callback `${url}/callback`, and provider-specific
+  `minSendable`/`maxSendable` bounds against `amountSats`. Rejects invoice
+  fields, never requests an invoice, and always returns `canPay: false`,
+  `ownershipVerified: false`, and `checks.invoiceChecked: false`.
+
+```typescript
+import {
+  chooseLowestFeePreview,
+  inspectArkadeLnurlMetadata,
+} from "@satspath/wasm/wallet";
+
+const feePreview = chooseLowestFeePreview({
+  amountSats: 1000,
+  recipient: "bob@recipient.example",
+  network: "mainnet",
+  nowSec: 1_750_000_000,
+  quotes: [/* host-supplied rail quotes */],
+});
+
+const lnurlCheck = inspectArkadeLnurlMetadata({
+  url: "https://arkade.money/lnurl/0123456789abcdef0123456789abcdef",
+  metadata: arkadePayRequest,  // Parsed payRequest JSON from the wallet.
+  amountSats: 1000,
+});
+```
+
+On the daemon side, `POST /v1/profile/methods` accepts `arkade_lnurl` as either
+the exact HTTPS URL `https://arkade.money/lnurl/<32 lowercase hex>` or a
+checksum-valid Bech32 `lnurl1…` / `LNURL1…` encoding of that URL (inspection
+only; no ownership assertion or invoice request). Two-leaf Arkade default
+contract ownership proofs (`ArkadeContractSignature`, see
+[arkade_challenge.md](arkade_challenge.md)) still require wallet signer
+integration — Arkade Connect is not a signature. For authenticated, read-only
+mainnet pinned Ark discovery against an allowlisted remote domain, see
+[`POST /v1/quote/remote`](mainnet_preflight.md#authenticated-remote-ark-preview-v1quoteremote)
+(`POST /v1/quote` is unchanged).
+
 Native Rust wallets can call `satspath_sdk::inspect_wallet_receivers(json, now)`
 with Unix seconds and the same JSON fields, replacing each reader with its
 returned value. See the [receiver fixtures](../crates/satspath-core/tests/wallet_inspection.rs)

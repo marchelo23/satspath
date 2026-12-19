@@ -76,7 +76,7 @@ try {
   await cp(join(crateDir, "README.md"), join(destination, "README.md"));
   const walletOutput = join(destination, "wallet");
   await mkdir(walletOutput, { recursive: true });
-  for (const name of ["index.js", "index.d.ts"]) {
+  for (const name of ["index.js", "index.d.ts", "arkade-ownership.js", "arkade-ownership.d.ts"]) {
     await cp(join(repository, "sdk", "wallet-adapter", name), join(walletOutput, name));
   }
   exports["./wallet"] = {
