@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { rename, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { createHostedClaims, daemonClient } from "./hosted.js";
+import { createManagedClaimHandler } from "./managed-handler.js";
 import { createSqliteClaimRegistry } from "./sqlite.js";
 
 const [base, proofPath] = process.argv.slice(2);
@@ -25,8 +25,8 @@ const session = randomUUID();
 const registry = createSqliteClaimRegistry(`${proofPath}.sqlite`);
 try {
   const records = [];
-  const claim = createHostedClaims({
-    authenticate: async sessionToken => sessionToken === session ? account : null,
+  const route = createManagedClaimHandler({
+    authenticate: async request => request.headers.get("Authorization") === `Bearer ${session}` ? account : null,
     domains: {
       "satspath.com": {
         mayClaim: (user, alias) => user.id === account.id && alias === "chello@satspath.com",
@@ -38,6 +38,7 @@ try {
           async publishTxt(record) { records.push(record); },
         },
         publisher: {
+          async serve() { return new Response(null, { status: 404 }); },
           async put(_url, body) {
             await writeFile(`${proofPath}.tmp`, body, { mode: 0o600 });
             await rename(`${proofPath}.tmp`, proofPath);
@@ -46,15 +47,19 @@ try {
         },
       },
     },
-    withAliasLease: registry.withAliasLease,
-    daemon: daemonClient(request),
+    registry,
+    callAccountDaemon: request,
   });
-  const options = { name: "chello", domain: "satspath.com" };
-  await assert.rejects(() => claim({ ...options, session: "invalid" }));
-  const result = await claim({ ...options, session });
-  assert.equal(result.signed_profile.profile.identity_pubkey, account.identityPubkey);
-  assert.deepEqual(result.signed_profile.profile.methods, []);
-  assert.equal(result.moves_funds, false);
+  const submit = token => route(new Request("https://satspath.com/api/aliases/claim", {
+    method: "POST",
+    headers: { Origin: "https://satspath.com", "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ name: "chello", domain: "satspath.com" }),
+  }));
+  assert.equal((await submit("invalid")).status, 400);
+  const response = await submit(session);
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.alias, "chello@satspath.com");
   assert.deepEqual(result.dns, { status: "published", name: "chello.user._bitcoin-payment.satspath.com" });
   assert.deepEqual(records, [{
     type: "TXT", ttl: 300, name: result.dns.name,

@@ -105,3 +105,10 @@ The claim response includes `dns.status` when enabled. A pending status leaves
 the alias registered. Hosts can retry publication under the same authenticated
 alias lease with the currently registered profile and `publishClaimDns` from the
 package root. The publisher leaves existing conflicting DNS records intact.
+
+The `./managed-handler` export composes these pieces for a server or Worker.
+Pass the per-domain policies, a session verifier as `authenticate`, the shared
+registry, and the private account-scoped transport as `callAccountDaemon`.
+Pass `cloudflareDns` and `publishAndReadProfile` to enable publication. Mount
+the returned Fetch API handler before the normal site routes. The server
+must map authenticated accounts to persistent, independent daemon identities.
